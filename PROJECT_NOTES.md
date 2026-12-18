@@ -1,0 +1,88 @@
+# Markowa 3D — Wnioski i Dokumentacja Techniczna Projektu
+
+> Szczegółowy zapis architektury, źródeł danych przestrzennych, rozwiązań problemów oraz dalszej roadmapy rozwoju interaktywnego świata 3D wsi **Markowa** (powiat łańcucki, województwo podkarpackie).
+
+---
+
+## 1. Wizja i ograniczenia projektowe
+
+- **Zakres terytorialny (ścisła granica wsi):** Cały świat 3D, generowana zieleń, drogi, chodniki, znaki drogowe oraz ruch postaci są ściśle zamknięte wewnątrz **585-punktowego wielokąta granicy administracyjnej wsi Markowa** (relacja OpenStreetMap `5473237`, TERYT powiat `1810`, gmina `1810052`). Sąsiednie miejscowości (np. Husów, Tarnawka, Gać) nie są budowane poza obrysem wsi, a kontroler postaci (`clampToMarkowa`) zatrzymuje gracza na złotej linii granicznej.
+- **Technologia:** WebGL / Three.js + TypeScript + Vite (`three ^0.174.0`, `typescript ^5.8.2`, `vite ^6.2.0`), zapewniające błyskawiczne uruchamianie bezpośrednio w przeglądarce bez konieczności instalacji silnika gry.
+- **Język i osadzenie lokalne:** Cały interfejs, nazewnictwo historycznych przysiółków, punkty adresowe, opisy zabytków, szkół, sklepów oraz polskie znaki drogowe są przygotowane w języku polskim dla mieszkańców Markowej i odwiedzających.
+
+---
+
+## 2. Zintegrowane źródła danych i statystyki (`public/data/markowa.json`)
+
+| Źródło danych | Zakres i format | Wyniki / Statystyki w Markowej |
+|---|---|---|
+| **OpenStreetMap (Overpass API)** | Obrysy budynków, sieć dróg, cieki wodne, użytkowanie terenu, numery domów, punkty POI | **3248** budynków, **1410** odcinków dróg, **278** odcinków cieków (Markówka), **69** obszarów landuse, **100** punktów adresowych, **11** przysiółków, **3560** drzew |
+| **OpenTopoData EU-DEM 25m** | Siatka numerycznego modelu terenu (`40×40`) | Zakres wysokości **200,5–368,4 m n.p.m.** |
+| **GUGiK Geoportal Ortofotomapa WMS** | 4 kafelki HighResolution `2048×2048` (`public/data/ortho_*.jpg`) | Złożone w teksturę **4096×4096** zamaskowaną do granicy Markowej |
+| **GUGiK Modele 3D Budynków LoD2 (CityGML `1810_gml.zip`, CC BY 4.0)** | Dane LiDAR z wysokością okapu, wysokością kalenicy, typem dachu (`roofType`) i liczbą kondygnacji | **2357** wyekstrahowanych modeli w granicach wsi → **2585** dopasowanych budynków (`2442` dwuspadowe `gable`, `82` czterospadowe `hipped`, `43` płaskie z attyką `flat`, `18` jednospadowe `shed`) |
+| **GUGiK BDOT10k (`1810_SHP.zip`, CC BY 4.0)** | Warstwy `OT_SKRP_L` (ciągi piesze) i `OT_BUBD_A` (kondygnacje) | **65** oficjalnych ciągów pieszych + **470** uzupełnień kondygnacji z puli **3046** budynków BDOT10k |
+| **Poly Haven (CC0)** | Fotorealistyczne tekstury 1K PBR (`Diffuse`, `nor_gl`, `Rough`) w `public/textures/` | **27 plików JPG** (9 zestawów materiałów: dachówka, łupek, blacha, tynk, cegła, drewno, asfalt, kostka brukowa, trawa) |
+
+### Historyczne przysiółki Markowej zaimplementowane w świecie
+`Folwarczne (Centrum)`, `Cierpisz`, `Górna Karczma`, `Średnia Karczma`, `Kazimierz`, `Krzyżówka`, `Nizina`, `Zagumnie`, `Fleszarówka`, `Górki`, `Przemyśl`.
+
+### Dedykowane modele zabytków, szkół i usług
+- **Zabytki i historia:** Kościół pw. św. Doroty, Muzeum Rodziny Ulmów (z Sadem Pamięci, Ścianą Pamięci, basenem refleksyjnym i Pomnikiem 2004 z 9 urnami), Skansen Zagroda-Muzeum (chałupa kmieca z przysłupami, wiatrak koźlak, kuźnia z kowadłem, sołek, stodoła, studnia z żurawiem, wóz drabiniasty, ul kłodowy, bocianie gniazdo), Cmentarz Parafialny, 6 przydrożnych kapliczek.
+- **3 szkoły:** Szkoła Podstawowa im. Bł. Rodziny Ulmów nr 1351 (z boiskiem **Orlik**, bramkami, masztami oświetleniowymi, boiskiem tartanowym i pawilonem szatniowym) oraz Filie nr 1 (`1685`) i nr 2 (`1127`) z boiskami i placami zabaw.
+- **Piekarnie, handel i usługi (20 punktów):** 2 piekarnie (*W Starym Młynie* `1041`, *Jaworzanka* `382`), Biedronka (`164A`), Delikatesy Centrum (`165`), pasaż Rossmann/Pepco/Aljan (`1583A`), GS Markowa (`1246`), Poczta Polska (`1399`), Apteka/Ośrodek Zdrowia (`1362`), Przychodnia Krzyżówka (`1679`), Bank Spółdzielczy, Stacja Paliw Ewa, OSP Markowa 1 i 2 oraz 5 wiat przystankowych `PRZYSTANEK Markowa`.
+
+---
+
+## 3. Architektura aplikacji (`src/` i `scripts/`)
+
+### Pipeline danych (`scripts/`)
+- `scripts/fetch-markowa-data.mjs` (`npm run fetch-data`): pobiera granicę wsi (`R5473237`), geometrię OSM (Overpass) oraz siatkę wysokości EU-DEM 25m i generuje bazowy zbiór drzew.
+- `scripts/fetch-orthophoto.mjs` (`npm run fetch-ortho`): pobiera 4 kafelki ortofotomapy z Geoportalu (`ortho_0_0.jpg` .. `ortho_1_1.jpg`).
+- `scripts/enrich-markowa-places.mjs` (`npm run enrich-places`): dodaje przysiółki, 20 punktów usługowo-szkolnych, 100 kotwic adresowych i usuwa nakładające się generyczne bryły OSM (`suppressZones`).
+- `scripts/fetch-pbr-textures.mjs` (`npm run fetch-pbr`): pobiera 27 tekstur 1K PBR z API Poly Haven do `public/textures/`.
+- `scripts/enrich-gugik-data.py` (`npm run enrich-gugik`): parsuje archiwa GUGiK LoD2 (`1810_gml.zip`) oraz BDOT10k (`1810_SHP.zip`), przelicza `EPSG:2180 -> WGS84 -> [x, z]` i zapisuje realne parametry dachów, pięter oraz chodników do `public/data/markowa.json`.
+
+### Moduły aplikacji (`src/`)
+- `src/types.ts`: typy TypeScript dla danych Markowej (`MarkowaData`, `BuildingData` z `rh/rf/lv`, `PlaceData`, `HamletData`, `AddressAnchor`, `sidewalks`).
+- `src/main.ts`: inicjalizacja sceny Three.js, postprocessingu (`EffectComposer`, `UnrealBloomPass`, `OutputPass`), główna pętla animacji i spięcie wszystkich systemów.
+- `src/world/terrain.ts`: siatka terenu EU-DEM 25m z ortofotomapą 4K, korytem potoku Markówka, egzekwowaniem granicy wsi, złotą wstęgą graniczną oraz shaderem zbliżeniowego detalu trawy (`onBeforeCompile`).
+- `src/world/textures.ts`: hybrydowy silnik tekstur PBR łączący prawdziwe mapy `Diffuse/Normal/Roughness` z Poly Haven z rysowanymi na canvasie 512×512 oknami (1–3 piętra) i mapą emisyjną do nocnego podświetlenia.
+- `src/world/buildings.ts`: generacja połączonej geometrii ~3250 budynków (5 typów dachów, gąsiory kalenicowe, kominy z cegły, okna zależne od kondygnacji, brak okien mieszkalnych w budynkach gospodarczych) oraz `CollisionGrid`.
+- `src/world/roadsAndWater.ts`: drogi asfaltowe PBR (`P-7b`, `P-1a`), podniesione chodniki z kostki brukowej i betonowe krawężniki (BDOT10k + centrum DW 881), pasy dla pieszych `P-10`, animowany potok Markówka, mostki i latarnie uliczne.
+- `src/world/roadSigns.ts`: polskie znaki drogowe na ocynkowanych słupkach (`D-42`, `D-43`, `B-33 50/40`, `D-1`, `A-7`, `D-6`, `A-17`, zielone tablice `E-1/E-2`, brązowe znaki turystyczne `E-22b`, słupki prowadzące `U-1a`).
+- `src/world/landmarks.ts`, `src/world/places.ts`: szczegółowe modele zabytków, 3 szkół, piekarni, sklepów, usług oraz promień celu nawigacyjnego.
+- `src/world/trees.ts`: instancjonowane lasy (iglaki, liściaste, brzozy, sady) z GPU falowaniem na wietrze, trybem jesiennym oraz ~7000 kęp łąkowej trawy i polnych kwiatów.
+- `src/world/livingWorld.ts`, `src/world/skyAndLighting.ts`: spacerujący mieszkańcy, samochody ze światłami, krążące ptaki, proceduralne niebo z chmurami i gwiazdami, 4 pory dnia, 4 stany pogody (w tym deszcz 3D) oraz środowisko odbić PMREM.
+- `src/world/locationResolver.ts`: rozpoznawanie aktualnego przysiółka, drogi i numeru pobliskiego domu dla niebieskiej tabliczki lokalizacyjnej.
+- `src/player/humanController.ts`: sterowanie pieszym (`1`), rowerem (`2`) i dronem/UFO (`3`) wraz z automatycznym kadrowaniem po teleportacji.
+- `src/audio/soundscape.ts`: przestrzenna synteza Web Audio (wiatr, szum Markówki, deszcz, ptaki/świerszcze, dzwon kościelny, kroki).
+- `src/ui/hud.ts`, `src/style.css`: HUD z kompasem, tabliczką ulicy, licznikiem odkrytych zabytków `0/9`, 3-zakładkowym Przewodnikiem (`Zabytki`, `Szkoły i Usługi`, `Oś czasu`) oraz interaktywną minimapą (klik-teleportacja, 5 poziomów zoomu, duży widok `⤢ Duża`, punkt celu PPM).
+
+---
+
+## 4. Wnioski techniczne i rozwiązane wyzwania (Lessons Learned)
+
+1. **Stabilność pobierania z Overpass API i Open-Meteo:**
+   - Zapytania `area(3605473237)` powodowały częste błędy 502/504; rozwiązanie stanowiło przejście na zapytania `bbox` z lokalnym przycięciem `pointInPolygon` oraz rotacją luster (`overpass-api.de`, `maps.mail.ru`, `lz4.overpass-api.de`).
+   - Open-Meteo Elevation zwracało HTTP 429 przy większych siatkach; niezawodnie zadziałało OpenTopoData EU-DEM 25m z odstępem zapytań 1080 ms.
+2. **Integracja polskich danych GUGiK (`EPSG:2180` PUWG 1992):**
+   - Katalog `/InneDane/Budynki3D/LOD2/` nie udostępnia listowania plików, ale dokładne adresy ZIP powiatów (np. `1810_gml.zip`) zwraca usługa WMS `ModeleBudynkow3D` przez `GetFeatureInfo`.
+   - Pliki CityGML LoD2 z powiatu łańcuckiego przechowują współrzędne w tagach `<gml:pos srsDimension="3">` (zamiast `<gml:posList>`) oraz używają polskich kodów dachów (m.in. `1130` obok `1030/1040/1010/1000`).
+   - W plikach `.dbf` z BDOT10k nazwy kolumn są obcinane do 10 znaków, więc zamiast sztywnego dopasowania nazwy lepiej wyszukiwać kolumnę zawierającą frazę `KOND`.
+   - Automatyczna normalizacja kolejności osi `(Easting ~737000, Northing ~244800)` w połączeniu z testem kontrolnym przed przetwarzaniem wyeliminowała ryzyko odwrócenia osi `X/Y`.
+3. **Realizm materiałów i unikanie artefaktów:**
+   - Łączenie tekstur Poly Haven (`Diffuse`, `Normal`, `Roughness`) z dynamicznie rysowanymi oknami i drzwiami na canvasie `512×512` pozwala zachować niską liczbę wywołań rysowania (*draw calls*) przy jednoczesnym realizmie tynku, drewna i cegły.
+   - Zastosowanie `withWindows = false` dla budynków gospodarczych i wybranych obiektów skansenu (wiatrak, studnia, stodoła) wyeliminowało efekt "mieszkalnych okien na stodole".
+   - Dla dedykowanych obiektów (Kościół, Muzeum Ulmów, Skansen, Biedronka) mechanizm `suppressZones` sprawdza zarówno centroidy, jak i wierzchołki wielokątów OSM, usuwając nachodzące na siebie generyczne bryły.
+   - Zbliżeniowy shader detalu gruntu (`onBeforeCompile` z wygaszaniem zależnym od odległości od `cameraPosition`) rozwiązuje problem rozmytych pikseli ortofotomapy widocznych z poziomu człowieka.
+4. **Nawigacja i użyteczność (UX):**
+   - W trybie Drona/UFO bezpośredni skok dokładnie nad koordynaty punktu powodował patrzenie pionowo na dach; odsunięcie kamery o ok. 58 m i ustawienie jej pod kątem 3/4 na cel sprawia, że wybrany zabytek lub szkoła lądują na środku ekranu.
+
+---
+
+## 5. Dalsza roadmapa i przyszłe źródła danych
+
+1. **GUGiK NMT 1 m LiDAR (`WCS DigitalTerrainModel`):** Zastąpienie siatki EU-DEM 25m gęstą rzeźbą terenu 1 m pozwoli odwzorować przydrożne rowy, nasypy i dokładne skarpy Markówki.
+2. **Pełna geometria połaci dachowych LoD2 (`RoofSurface`):** Bezpośrednie triangulowanie rzeczywistych wielokątów dachów CityGML dla złożonych obiektów (szkoły, zakłady, budynki wieloskrzydłowe z lukarnami).
+3. **Mapillary / Wikimedia Commons:** Wykorzystanie otwartych zdjęć z poziomu ulicy w Markowej jako referencji kolorystyki elewacji, ogrodzeń posesji, bram, żywopłotów oraz historycznych szyldów.
+4. **Optymalizacja paczki produkcyjnej:** Rozważenie *code-splittingu* w konfiguracji Vite (`manualChunks` dla Three.js), aby wyeliminować ostrzeżenie o rozmiarze chunku powyżej 500 kB.

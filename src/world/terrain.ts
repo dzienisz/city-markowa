@@ -1,0 +1,493 @@
+import * as THREE from 'three';
+import { MarkowaData } from '../types';
+import { loadGrassPBRMaps } from './textures';
+
+export function pointInPolygon(x: number, z: number, poly: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const zi = poly[i][1];
+    const xj = poly[j][0];
+    const zj = poly[j][1];
+    const intersect =
+      zi > z !== zj > z &&
+      x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function distSqPointToSegment(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-6) {
+    return (px - ax) * (px - ax) + (pz - az) * (pz - az);
+  }
+  let t = ((px - ax) * dx + (pz - az) * dz) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const cx = ax + t * dx;
+  const cz = az + t * dz;
+  return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
+}
+
+export class TerrainSystem {
+  public readonly group = new THREE.Group();
+  private readonly data: MarkowaData;
+  private readonly minX: number;
+  private readonly maxX: number;
+  private readonly minZ: number;
+  private readonly maxZ: number;
+  private readonly bMinX: number;
+  private readonly bMaxX: number;
+  private readonly bMinZ: number;
+  private readonly bMaxZ: number;
+  private terrainMat: THREE.MeshStandardMaterial | null = null;
+
+  constructor(data: MarkowaData, maxAnisotropy: number) {
+    this.data = data;
+    this.minX = data.elevation.minX;
+    this.maxX = data.elevation.maxX;
+    this.minZ = data.elevation.minZ;
+    this.maxZ = data.elevation.maxZ;
+    this.bMinX = data.meta.minX;
+    this.bMaxX = data.meta.maxX;
+    this.bMinZ = data.meta.minZ;
+    this.bMaxZ = data.meta.maxZ;
+
+    this.buildTerrainMesh(maxAnisotropy);
+    this.buildBoundaryRibbon();
+  }
+
+  public getHeightAt(x: number, z: number): number {
+    const { cols, rows, minX, maxX, minZ, maxZ, values } = this.data.elevation;
+    const u = THREE.MathUtils.clamp((x - minX) / (maxX - minX), 0, 1);
+    const v = THREE.MathUtils.clamp((z - minZ) / (maxZ - minZ), 0, 1);
+
+    const fx = u * (cols - 1);
+    const fz = v * (rows - 1);
+    const c0 = Math.floor(fx);
+    const r0 = Math.floor(fz);
+    const c1 = Math.min(c0 + 1, cols - 1);
+    const r1 = Math.min(r0 + 1, rows - 1);
+    const tx = fx - c0;
+    const tz = fz - r0;
+
+    const h00 = values[r0 * cols + c0];
+    const h10 = values[r0 * cols + c1];
+    const h01 = values[r1 * cols + c0];
+    const h11 = values[r1 * cols + c1];
+
+    const h0 = h00 + (h10 - h00) * tx;
+    const h1 = h01 + (h11 - h01) * tx;
+    return h0 + (h1 - h0) * tz;
+  }
+
+  public getAltitudeMeters(x: number, z: number): number {
+    return this.data.meta.minElev + this.getHeightAt(x, z);
+  }
+
+  public isInsideMarkowa(x: number, z: number): boolean {
+    if (x < this.bMinX || x > this.bMaxX || z < this.bMinZ || z > this.bMaxZ) {
+      return false;
+    }
+    return pointInPolygon(x, z, this.data.boundary);
+  }
+
+  public clampToMarkowa(
+    x: number,
+    z: number,
+    margin = 4.0
+  ): { x: number; z: number; hitBoundary: boolean } {
+    const poly = this.data.boundary;
+    const inside = this.isInsideMarkowa(x, z);
+
+    let bestDistSq = Infinity;
+    let bestCx = x;
+    let bestCz = z;
+    let bestNx = 0;
+    let bestNz = 0;
+
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const ax = poly[j][0];
+      const az = poly[j][1];
+      const bx = poly[i][0];
+      const bz = poly[i][1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz;
+      let t = lenSq > 1e-6 ? ((x - ax) * dx + (z - az) * dz) / lenSq : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const cx = ax + t * dx;
+      const cz = az + t * dz;
+      const ex = x - cx;
+      const ez = z - cz;
+      const dSq = ex * ex + ez * ez;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestCx = cx;
+        bestCz = cz;
+        const len = Math.sqrt(lenSq) || 1;
+        bestNx = -dz / len;
+        bestNz = dx / len;
+      }
+    }
+
+    const dist = Math.sqrt(bestDistSq);
+    if (inside && dist >= margin) {
+      return { x, z, hitBoundary: false };
+    }
+
+    const testX = bestCx + bestNx * 2.0;
+    const testZ = bestCz + bestNz * 2.0;
+    if (!pointInPolygon(testX, testZ, poly)) {
+      bestNx = -bestNx;
+      bestNz = -bestNz;
+    }
+
+    const clampedX = bestCx + bestNx * (margin + 0.5);
+    const clampedZ = bestCz + bestNz * (margin + 0.5);
+    if (pointInPolygon(clampedX, clampedZ, poly)) {
+      return { x: clampedX, z: clampedZ, hitBoundary: true };
+    }
+    const len = Math.hypot(bestCx, bestCz) || 1;
+    return {
+      x: bestCx - (bestCx / len) * (margin + 2),
+      z: bestCz - (bestCz / len) * (margin + 2),
+      hitBoundary: true,
+    };
+  }
+
+  private drawBoundaryMask(
+    ctx: CanvasRenderingContext2D,
+    size: number,
+    toPxX: (x: number) => number,
+    toPxY: (z: number) => number
+  ): void {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, size, size);
+    this.data.boundary.forEach(([px, pz], i) => {
+      const cx = toPxX(px);
+      const cy = toPxY(pz);
+      if (i === 0) ctx.moveTo(cx, cy);
+      else ctx.lineTo(cx, cy);
+    });
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(16, 22, 18, 0.82)';
+    ctx.fill('evenodd');
+    ctx.restore();
+  }
+
+  private buildTerrainTexture(maxAnisotropy: number): THREE.CanvasTexture {
+    const size = 4096;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    // Instant procedural fallback base
+    ctx.fillStyle = '#738e4c';
+    ctx.fillRect(0, 0, size, size);
+
+    const w = this.maxX - this.minX;
+    const h = this.maxZ - this.minZ;
+    const toPxX = (x: number) => ((x - this.minX) / w) * size;
+    const toPxY = (z: number) => ((z - this.minZ) / h) * size;
+
+    const palette: Record<string, string[]> = {
+      farmland: ['#929c57', '#869451', '#a19f5e', '#7c8f4f'],
+      meadow: ['#6b9647', '#739d4b'],
+      grass: ['#6ea14c'],
+      residential: ['#80955a', '#7c9256'],
+      commercial: ['#8e907e'],
+      orchard: ['#5e8d44'],
+      forest: ['#395b31', '#32522b'],
+      cemetery: ['#68785d'],
+      water: ['#366e8d'],
+    };
+
+    this.data.landuses.forEach((lu, idx) => {
+      if (lu.p.length < 3) return;
+      const colors = palette[lu.k] || ['#74914c'];
+      ctx.fillStyle = colors[idx % colors.length];
+      ctx.beginPath();
+      lu.p.forEach(([px, pz], i) => {
+        const cx = toPxX(px);
+        const cy = toPxY(pz);
+        if (i === 0) ctx.moveTo(cx, cy);
+        else ctx.lineTo(cx, cy);
+      });
+      ctx.closePath();
+      ctx.fill();
+    });
+
+    this.drawBoundaryMask(ctx, size, toPxX, toPxY);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, maxAnisotropy);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+
+    // Async load real 4K Polish GUGiK Geoportal orthophoto tiles & composite inside boundary
+    const half = size / 2;
+    const tileDefs = [
+      { url: '/data/ortho_0_0.jpg', dx: 0, dy: 0 },
+      { url: '/data/ortho_1_0.jpg', dx: half, dy: 0 },
+      { url: '/data/ortho_0_1.jpg', dx: 0, dy: half },
+      { url: '/data/ortho_1_1.jpg', dx: half, dy: half },
+    ];
+
+    Promise.all(
+      tileDefs.map(
+        (td) =>
+          new Promise<{ img: HTMLImageElement; dx: number; dy: number }>((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve({ img, dx: td.dx, dy: td.dy });
+            img.onerror = () => reject(new Error(`Failed to load ${td.url}`));
+            img.src = td.url;
+          })
+      )
+    )
+      .then((loaded) => {
+        ctx.save();
+        ctx.filter = 'saturate(1.06) contrast(1.02)';
+        for (const t of loaded) {
+          ctx.drawImage(t.img, t.dx, t.dy, half, half);
+        }
+        ctx.restore();
+        this.drawBoundaryMask(ctx, size, toPxX, toPxY);
+        tex.needsUpdate = true;
+      })
+      .catch((err) => {
+        console.warn('Ortofotomapa niedostępna, pozostawiam mapę proceduralną:', err);
+      });
+
+    return tex;
+  }
+
+  private buildTerrainMesh(maxAnisotropy: number): void {
+    const width = this.maxX - this.minX;
+    const depth = this.maxZ - this.minZ;
+    const segs = 230;
+
+    const geom = new THREE.PlaneGeometry(width, depth, segs, segs);
+    geom.rotateX(-Math.PI / 2);
+    const cx = (this.minX + this.maxX) * 0.5;
+    const cz = (this.minZ + this.maxZ) * 0.5;
+    geom.translate(cx, 0, cz);
+
+    const pos = geom.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+
+    // Spatial hash for major Markówka stream segments to carve slight channel banks
+    const CELL = 40;
+    const streamGrid = new Map<string, [number, number, number, number][]>();
+    for (const ww of this.data.waterways) {
+      if (ww.w < 2.5) continue;
+      for (let i = 1; i < ww.p.length; i++) {
+        const [ax, az] = ww.p[i - 1];
+        const [bx, bz] = ww.p[i];
+        const x0 = Math.floor((Math.min(ax, bx) - 10) / CELL);
+        const x1 = Math.floor((Math.max(ax, bx) + 10) / CELL);
+        const z0 = Math.floor((Math.min(az, bz) - 10) / CELL);
+        const z1 = Math.floor((Math.max(az, bz) + 10) / CELL);
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gz = z0; gz <= z1; gz++) {
+            const key = `${gx},${gz}`;
+            let list = streamGrid.get(key);
+            if (!list) {
+              list = [];
+              streamGrid.set(key, list);
+            }
+            list.push([ax, az, bx, bz]);
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+      let vy = this.getHeightAt(vx, vz);
+      const inside = this.isInsideMarkowa(vx, vz);
+      if (!inside) {
+        vy -= 14;
+        colors[i * 3] = 0.25;
+        colors[i * 3 + 1] = 0.28;
+        colors[i * 3 + 2] = 0.26;
+      } else {
+        // Gentle visual bank carve under Markówka stream
+        const list = streamGrid.get(`${Math.floor(vx / CELL)},${Math.floor(vz / CELL)}`);
+        if (list) {
+          let minDSq = 100;
+          for (const [ax, az, bx, bz] of list) {
+            const dSq = distSqPointToSegment(vx, vz, ax, az, bx, bz);
+            if (dSq < minDSq) minDSq = dSq;
+          }
+          if (minDSq < 36) {
+            const t = 1 - Math.sqrt(minDSq) / 6;
+            vy -= t * 0.42;
+          }
+        }
+        colors[i * 3] = 1.0;
+        colors[i * 3 + 1] = 1.0;
+        colors[i * 3 + 2] = 1.0;
+      }
+      pos.setY(i, vy);
+    }
+
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geom.computeVertexNormals();
+
+    const tex = this.buildTerrainTexture(maxAnisotropy);
+    const grassMaps = loadGrassPBRMaps();
+    this.terrainMat = new THREE.MeshStandardMaterial({
+      map: tex,
+      normalMap: grassMaps.normalMap,
+      normalScale: new THREE.Vector2(0.7, 0.7),
+      vertexColors: true,
+      roughness: 0.94,
+      metalness: 0.02,
+    });
+    this.terrainMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uDetailMap = { value: grassMaps.detailMap };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>\nvarying vec3 vTerrainWorldPos;`
+        )
+        .replace(
+          '#include <project_vertex>',
+          `vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#include <project_vertex>`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>\nuniform sampler2D uDetailMap;\nvarying vec3 vTerrainWorldPos;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           float distCam = length(vTerrainWorldPos - cameraPosition);
+           float detailFade = 1.0 - smoothstep(24.0, 105.0, distCam);
+           vec3 detailSample = texture2D(uDetailMap, vTerrainWorldPos.xz * 0.14).rgb;
+           diffuseColor.rgb *= mix(vec3(1.0), detailSample * 1.38 + vec3(0.28), detailFade * 0.44);`
+        );
+    };
+
+    const mesh = new THREE.Mesh(geom, this.terrainMat);
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+  }
+
+  private buildBoundaryRibbon(): void {
+    const poly = this.data.boundary;
+    if (poly.length < 3) return;
+
+    const pts: [number, number][] = [];
+    for (let i = 0; i < poly.length; i++) {
+      const [ax, az] = poly[i];
+      const [bx, bz] = poly[(i + 1) % poly.length];
+      const dist = Math.hypot(bx - ax, bz - az);
+      const steps = Math.max(1, Math.ceil(dist / 22));
+      for (let s = 0; s < steps; s++) {
+        const t = s / steps;
+        pts.push([ax + (bx - ax) * t, az + (bz - az) * t]);
+      }
+    }
+
+    const halfW = 1.6;
+    const positions: number[] = [];
+    const indices: number[] = [];
+
+    for (let i = 0; i <= pts.length; i++) {
+      const p = pts[i % pts.length];
+      const pNext = pts[(i + 1) % pts.length];
+      const pPrev = pts[(i - 1 + pts.length) % pts.length];
+      const dx = pNext[0] - pPrev[0];
+      const dz = pNext[1] - pPrev[1];
+      const len = Math.hypot(dx, dz) || 1;
+      const nx = -dz / len;
+      const nz = dx / len;
+      const y = this.getHeightAt(p[0], p[1]) + 0.45;
+
+      positions.push(p[0] - nx * halfW, y, p[1] - nz * halfW);
+      positions.push(p[0] + nx * halfW, y, p[1] + nz * halfW);
+
+      if (i < pts.length) {
+        const base = i * 2;
+        indices.push(base, base + 1, base + 2);
+        indices.push(base + 1, base + 3, base + 2);
+      }
+    }
+
+    const ribbonGeom = new THREE.BufferGeometry();
+    ribbonGeom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    ribbonGeom.setIndex(indices);
+    ribbonGeom.computeVertexNormals();
+
+    const ribbonMat = new THREE.MeshBasicMaterial({
+      color: 0xe9b44c,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    const ribbon = new THREE.Mesh(ribbonGeom, ribbonMat);
+    this.group.add(ribbon);
+
+    const postGeom = new THREE.CylinderGeometry(0.14, 0.18, 2.1, 6);
+    const capGeom = new THREE.ConeGeometry(0.24, 0.45, 6);
+    postGeom.translate(0, 1.05, 0);
+    capGeom.translate(0, 2.25, 0);
+
+    const postPositions: [number, number, number][] = [];
+    let accDist = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const pNext = pts[(i + 1) % pts.length];
+      accDist += Math.hypot(pNext[0] - p[0], pNext[1] - p[1]);
+      if (accDist >= 180) {
+        accDist = 0;
+        postPositions.push([p[0], this.getHeightAt(p[0], p[1]), p[1]]);
+      }
+    }
+
+    if (postPositions.length > 0) {
+      const postMat = new THREE.MeshStandardMaterial({ color: 0x5d442f, roughness: 0.85 });
+      const capMat = new THREE.MeshStandardMaterial({
+        color: 0xe9b44c,
+        emissive: 0x553908,
+        roughness: 0.4,
+      });
+      const postInst = new THREE.InstancedMesh(postGeom, postMat, postPositions.length);
+      const capInst = new THREE.InstancedMesh(capGeom, capMat, postPositions.length);
+      const dummy = new THREE.Object3D();
+      postPositions.forEach(([x, y, z], idx) => {
+        dummy.position.set(x, y, z);
+        dummy.updateMatrix();
+        postInst.setMatrixAt(idx, dummy.matrix);
+        capInst.setMatrixAt(idx, dummy.matrix);
+      });
+      this.group.add(postInst, capInst);
+    }
+  }
+
+  public setWeatherWetness(wetness: number): void {
+    if (this.terrainMat) {
+      this.terrainMat.roughness = THREE.MathUtils.lerp(0.94, 0.46, wetness);
+    }
+  }
+}

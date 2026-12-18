@@ -1,0 +1,25 @@
+{
+  "name": "city-markowa",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Interaktywny świat 3D wsi Markowa na Podkarpaciu (OpenStreetMap + Three.js)",
+  "scripts": {
+    "fetch-data": "node scripts/fetch-markowa-data.mjs",
+    "fetch-ortho": "node scripts/fetch-orthophoto.mjs",
+    "enrich-places": "node scripts/enrich-markowa-places.mjs",
+    "fetch-pbr": "node scripts/fetch-pbr-textures.mjs",
+    "enrich-gugik": "python3 scripts/enrich-gugik-data.py",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
