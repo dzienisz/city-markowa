@@ -50,9 +50,16 @@ export class TerrainSystem {
   private readonly bMaxX: number;
   private readonly bMinZ: number;
   private readonly bMaxZ: number;
+  private readonly demHeights: Float32Array | null = null;
+  private readonly demCols: number;
+  private readonly demRows: number;
   private terrainMat: THREE.MeshStandardMaterial | null = null;
 
-  constructor(data: MarkowaData, maxAnisotropy: number) {
+  constructor(
+    data: MarkowaData,
+    maxAnisotropy: number,
+    demBuffer?: ArrayBuffer | null
+  ) {
     this.data = data;
     this.minX = data.elevation.minX;
     this.maxX = data.elevation.maxX;
@@ -63,12 +70,37 @@ export class TerrainSystem {
     this.bMinZ = data.meta.minZ;
     this.bMaxZ = data.meta.maxZ;
 
+    const e = data.elevation;
+    if (
+      demBuffer &&
+      e.demCols &&
+      e.demRows &&
+      e.demScale &&
+      demBuffer.byteLength === e.demCols * e.demRows * 2
+    ) {
+      const q = new Uint16Array(demBuffer);
+      this.demHeights = new Float32Array(q.length);
+      const inv = 1 / e.demScale;
+      for (let i = 0; i < q.length; i++) {
+        this.demHeights[i] = q[i] * inv;
+      }
+      this.demCols = e.demCols;
+      this.demRows = e.demRows;
+    } else {
+      this.demCols = e.cols;
+      this.demRows = e.rows;
+    }
+
     this.buildTerrainMesh(maxAnisotropy);
     this.buildBoundaryRibbon();
   }
 
   public getHeightAt(x: number, z: number): number {
-    const { cols, rows, minX, maxX, minZ, maxZ, values } = this.data.elevation;
+    const { minX, maxX, minZ, maxZ, values } = this.data.elevation;
+    const cols = this.demHeights ? this.demCols : this.data.elevation.cols;
+    const rows = this.demHeights ? this.demRows : this.data.elevation.rows;
+    const src = this.demHeights ?? values;
+
     const u = THREE.MathUtils.clamp((x - minX) / (maxX - minX), 0, 1);
     const v = THREE.MathUtils.clamp((z - minZ) / (maxZ - minZ), 0, 1);
 
@@ -81,10 +113,10 @@ export class TerrainSystem {
     const tx = fx - c0;
     const tz = fz - r0;
 
-    const h00 = values[r0 * cols + c0];
-    const h10 = values[r0 * cols + c1];
-    const h01 = values[r1 * cols + c0];
-    const h11 = values[r1 * cols + c1];
+    const h00 = src[r0 * cols + c0];
+    const h10 = src[r0 * cols + c1];
+    const h01 = src[r1 * cols + c0];
+    const h11 = src[r1 * cols + c1];
 
     const h0 = h00 + (h10 - h00) * tx;
     const h1 = h01 + (h11 - h01) * tx;
@@ -279,7 +311,7 @@ export class TerrainSystem {
   private buildTerrainMesh(maxAnisotropy: number): void {
     const width = this.maxX - this.minX;
     const depth = this.maxZ - this.minZ;
-    const segs = 230;
+    const segs = 300;
 
     const geom = new THREE.PlaneGeometry(width, depth, segs, segs);
     geom.rotateX(-Math.PI / 2);

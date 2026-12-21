@@ -11,11 +11,13 @@ import { RoadsAndWaterSystem } from './world/roadsAndWater';
 import { RoadSignsSystem } from './world/roadSigns';
 import { FencesSystem } from './world/fences';
 import { BuildingsSystem } from './world/buildings';
+import { CropsSystem } from './world/crops';
 import { TreesSystem } from './world/trees';
 import { LandmarksSystem } from './world/landmarks';
 import { PlacesSystem } from './world/places';
 import { LocationResolver } from './world/locationResolver';
 import { LivingWorldSystem } from './world/livingWorld';
+import { buildTours, TourTrailSystem } from './world/tourSystem';
 import { SkyAndLightingSystem } from './world/skyAndLighting';
 import { HumanController } from './player/humanController';
 import { SpatialSoundscape } from './audio/soundscape';
@@ -56,8 +58,16 @@ function createLoadingOverlay(): {
 async function bootstrap(): Promise<void> {
   const loader = createLoadingOverlay();
 
-  loader.setProgress(20, 'Pobieranie mapy budynków, szkół, sklepów i wysokości Markowej...');
-  const resp = await fetch('/data/markowa.json');
+  loader.setProgress(20, 'Pobieranie mapy budynków LoD2, adresów PRG i rzeźby NMT Markowej...');
+  const [resp, demBuf, lod2Buf] = await Promise.all([
+    fetch('/data/markowa.json'),
+    fetch('/data/dem_markowa.bin')
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .catch(() => null),
+    fetch('/data/lod2_mesh.bin')
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .catch(() => null),
+  ]);
   if (!resp.ok) {
     loader.setProgress(100, `Nie udało się wczytać danych Markowej (${resp.status}).`);
     return;
@@ -125,10 +135,10 @@ async function bootstrap(): Promise<void> {
   composer.addPass(new OutputPass());
 
   const sky = new SkyAndLightingSystem(scene, renderer, camera);
-  const terrain = new TerrainSystem(data, renderer.capabilities.getMaxAnisotropy());
+  const terrain = new TerrainSystem(data, renderer.capabilities.getMaxAnisotropy(), demBuf);
   scene.add(terrain.group);
 
-  loader.setProgress(65, 'Układanie dróg, mostków nad Markówką i ponad 3 tys. budynków...');
+  loader.setProgress(65, 'Układanie dróg, mostków nad Markówką i realnych dachów LoD2...');
   const roadsAndWater = new RoadsAndWaterSystem(data, terrain);
   scene.add(roadsAndWater.group);
 
@@ -138,10 +148,10 @@ async function bootstrap(): Promise<void> {
   const fences = new FencesSystem(data, terrain);
   scene.add(fences.group);
 
-  const buildings = new BuildingsSystem(data, terrain);
+  const buildings = new BuildingsSystem(data, terrain, lod2Buf);
   scene.add(buildings.group);
 
-  loader.setProgress(82, 'Budowa 3 szkół, piekarni, sklepów, zabytków i ożywianie wsi...');
+  loader.setProgress(82, 'Budowa 3 szkół, piekarni, upraw rolnych i ożywianie wsi...');
   const landmarks = new LandmarksSystem(data, terrain, buildings.collision);
   scene.add(landmarks.group);
 
@@ -150,6 +160,13 @@ async function bootstrap(): Promise<void> {
 
   const trees = new TreesSystem(data, terrain);
   scene.add(trees.group);
+
+  const crops = new CropsSystem(data, terrain);
+  scene.add(crops.group);
+
+  const tours = buildTours(data);
+  const tourTrail = new TourTrailSystem(tours);
+  scene.add(tourTrail.group);
 
   const livingWorld = new LivingWorldSystem(data, terrain);
   scene.add(livingWorld.group);
@@ -201,6 +218,7 @@ async function bootstrap(): Promise<void> {
       roadsAndWater.setWeatherWetness(config.wetness);
       buildings.setWeatherWetness(config.wetness);
       trees.setSeason(config.isAutumn);
+      crops.setSeason(config.isAutumn);
       return { weather, label: config.label };
     },
     onSelectTravelMode: (mode) => {
@@ -222,7 +240,16 @@ async function bootstrap(): Promise<void> {
     onVirtualInput: (forward, right, ascend) => {
       player.setVirtualInput(forward, right, ascend);
     },
-  });
+    onStartTour: (tourId) => {
+      tourTrail.startTour(tourId, terrain);
+    },
+    onTourStopChange: (stopIdx) => {
+      tourTrail.setActiveStop(stopIdx, terrain);
+    },
+    onStopTour: () => {
+      tourTrail.stopTour();
+    },
+  }, tours);
 
   window.addEventListener('resize', () => {
     const w = window.innerWidth;
@@ -252,7 +279,9 @@ async function bootstrap(): Promise<void> {
     roadsAndWater.update(dt);
     landmarks.update(dt, elapsed);
     trees.update(elapsed);
-    livingWorld.update(dt, elapsed);
+    crops.update(elapsed);
+    tourTrail.update(elapsed);
+    livingWorld.update(dt, elapsed, player.position);
 
     const skyState = sky.getState();
     const churchDist = Math.hypot(

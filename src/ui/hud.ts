@@ -9,6 +9,11 @@ import {
 } from '../types';
 import { LocationPlaque } from '../world/locationResolver';
 import { pointInPolygon } from '../world/terrain';
+import {
+  speakPolish,
+  stopPolishSpeech,
+  TourDefinition,
+} from '../world/tourSystem';
 
 export interface HudCallbacks {
   onEnterWorld: () => void;
@@ -21,6 +26,9 @@ export interface HudCallbacks {
   onSetWaypointCoords: (x: number | null, z: number | null) => void;
   onModalStateChange: (isOpen: boolean) => void;
   onVirtualInput: (forward: number, right: number, ascend: number) => void;
+  onStartTour: (tourId: string) => void;
+  onTourStopChange: (stopIndex: number) => void;
+  onStopTour: () => void;
 }
 
 const LANDMARK_PHOTOS: Record<string, { src: string; caption: string }> = {
@@ -106,6 +114,7 @@ const ZOOM_LEVELS = [
 export class HudSystem {
   private readonly data: MarkowaData;
   private readonly callbacks: HudCallbacks;
+  private readonly tours: TourDefinition[];
 
   private readonly altitudeEl: HTMLElement;
   private readonly speedEl: HTMLElement;
@@ -114,6 +123,16 @@ export class HudSystem {
   private readonly plaqueHeaderEl: HTMLElement;
   private readonly plaqueRoadEl: HTMLElement;
   private readonly plaqueDetailEl: HTMLElement;
+  private readonly searchInputEl: HTMLInputElement;
+  private readonly searchResultsEl: HTMLElement;
+  private readonly tourCardEl: HTMLElement;
+  private readonly tourPhotoWrapEl: HTMLElement;
+  private readonly tourPhotoEl: HTMLImageElement;
+  private readonly tourStepEl: HTMLElement;
+  private readonly tourDistEl: HTMLElement;
+  private readonly tourTitleEl: HTMLElement;
+  private readonly tourTextEl: HTMLElement;
+  private readonly tourSpeakBtn: HTMLButtonElement;
   private readonly promptEl: HTMLElement;
   private readonly promptTitleEl: HTMLElement;
   private readonly boundaryToastEl: HTMLElement;
@@ -154,10 +173,21 @@ export class HudSystem {
   private isGuideOpen = false;
   private isStoryOpen = false;
   private discovered = new Set<string>();
+  private activeTour: TourDefinition | null = null;
+  private activeTourStopIdx = 0;
+  private tourNarratorOn = false;
+  private tourStopAnnounced = false;
+  private tabSwitchers: { id: string; select: () => void }[] = [];
 
-  constructor(root: HTMLElement, data: MarkowaData, callbacks: HudCallbacks) {
+  constructor(
+    root: HTMLElement,
+    data: MarkowaData,
+    callbacks: HudCallbacks,
+    tours: TourDefinition[] = []
+  ) {
     this.data = data;
     this.callbacks = callbacks;
+    this.tours = tours;
 
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -187,6 +217,37 @@ export class HudSystem {
         <div class="plaque-header" id="plaque-header">MARKOWA • FOLWARCZNE</div>
         <div class="plaque-road" id="plaque-road">Droga Główna (DW 881)</div>
         <div class="plaque-detail" id="plaque-detail">Markowa • 37-120</div>
+      </div>
+
+      <div class="hud-search hud-interactive" id="hud-search">
+        <input
+          type="text"
+          class="search-input"
+          id="search-input"
+          placeholder="🔍 Znajdź dom, szkołę, miejsce... [/]"
+          autocomplete="off"
+          aria-label="Wyszukaj adres lub miejsce w Markowej"
+        />
+        <div class="search-results" id="search-results" style="display:none;"></div>
+      </div>
+
+      <div class="tour-hud-card glass-panel hud-interactive" id="tour-hud-card" style="display:none;">
+        <div class="tour-card-photo-wrap" id="tour-photo-wrap" style="display:none;">
+          <img class="tour-card-photo" id="tour-photo" alt="" />
+        </div>
+        <div class="tour-card-meta">
+          <span class="era-badge" id="tour-step-badge">Przystanek 1/5</span>
+          <span class="tour-dist" id="tour-dist">— m</span>
+        </div>
+        <h4 id="tour-title"></h4>
+        <p id="tour-text"></p>
+        <div class="tour-card-actions">
+          <button class="mini-btn" id="tour-speak-btn" title="Włącz/wyłącz polskiego lektora">🔊 Lektor PL</button>
+          <button class="mini-btn" id="tour-go-btn">Idź tutaj</button>
+          <button class="mini-btn" id="tour-prev-btn" title="Poprzedni przystanek">◀</button>
+          <button class="mini-btn primary" id="tour-next-btn">Następny ▶</button>
+          <button class="mini-btn" id="tour-close-btn" title="Zakończ spacer">✕</button>
+        </div>
       </div>
 
       <div class="hud-compass glass-panel" aria-hidden="true">
@@ -246,6 +307,7 @@ export class HudSystem {
           <button class="mode-btn" id="mode-car" title="Samochód [4]">🚗 4</button>
         </div>
         <button class="hud-btn hud-btn-accent" id="btn-guide">📍 Przewodnik [M]</button>
+        <button class="hud-btn" id="btn-tour" title="Spacer z przewodnikiem i lektorem PL">🎧 Spacer</button>
         <button class="hud-btn" id="btn-camera" title="Przełącz kamerę [V]">🎥 3. os. [V]</button>
         <button class="hud-btn" id="btn-time" title="Zmień porę dnia [T]">☀️ Popołudnie [T]</button>
         <button class="hud-btn" id="btn-weather" title="Zmień pogodę [G]">🌤️ Pogodnie [G]</button>
@@ -259,7 +321,8 @@ export class HudSystem {
         </div>
         <div class="drawer-tabs">
           <button class="tab-btn active" id="tab-landmarks">Zabytki (9)</button>
-          <button class="tab-btn" id="tab-places">Szkoły i Usługi (${placesCount})</button>
+          <button class="tab-btn" id="tab-places">Usługi (${placesCount})</button>
+          <button class="tab-btn" id="tab-tours">🎧 Spacer</button>
           <button class="tab-btn" id="tab-timeline">Oś czasu</button>
         </div>
         <div id="panel-landmarks" class="drawer-panel active">
@@ -277,6 +340,12 @@ export class HudSystem {
             <button class="chip-btn" data-cat="service">Usługi</button>
           </div>
           <div class="landmark-list" id="places-list"></div>
+        </div>
+        <div id="panel-tours" class="drawer-panel">
+          <div class="history-intro">
+            Wybierz gotowy szlak ze <strong>świecącą trasą na drodze</strong> i opcjonalnym polskim lektorem głosowym.
+          </div>
+          <div class="landmark-list" id="tours-list"></div>
         </div>
         <div id="panel-timeline" class="drawer-panel">
           <div class="timeline-list" id="timeline-list"></div>
@@ -345,6 +414,16 @@ export class HudSystem {
     this.plaqueHeaderEl = root.querySelector('#plaque-header')!;
     this.plaqueRoadEl = root.querySelector('#plaque-road')!;
     this.plaqueDetailEl = root.querySelector('#plaque-detail')!;
+    this.searchInputEl = root.querySelector('#search-input')!;
+    this.searchResultsEl = root.querySelector('#search-results')!;
+    this.tourCardEl = root.querySelector('#tour-hud-card')!;
+    this.tourPhotoWrapEl = root.querySelector('#tour-photo-wrap')!;
+    this.tourPhotoEl = root.querySelector('#tour-photo')!;
+    this.tourStepEl = root.querySelector('#tour-step-badge')!;
+    this.tourDistEl = root.querySelector('#tour-dist')!;
+    this.tourTitleEl = root.querySelector('#tour-title')!;
+    this.tourTextEl = root.querySelector('#tour-text')!;
+    this.tourSpeakBtn = root.querySelector('#tour-speak-btn')!;
     this.promptEl = root.querySelector('#hud-prompt')!;
     this.promptTitleEl = root.querySelector('#hud-prompt-title')!;
     this.boundaryToastEl = root.querySelector('#hud-boundary-toast')!;
@@ -379,9 +458,221 @@ export class HudSystem {
 
     this.populateGuideList();
     this.populatePlacesList();
+    this.populateToursList();
     this.populateTimeline();
     this.updateQuestBadge();
     this.bindEvents(root);
+  }
+
+  private populateToursList(): void {
+    const listEl = document.getElementById('tours-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    for (const tour of this.tours) {
+      const card = document.createElement('div');
+      card.className = 'landmark-card tour-list-card';
+      card.innerHTML = `
+        <div class="landmark-card-top">
+          <h3>🎧 ${tour.name}</h3>
+          <span class="era-badge">${tour.stops.length} pkt</span>
+        </div>
+        <p>${tour.subtitle}</p>
+        <div class="landmark-actions">
+          <button class="mini-btn primary" data-start-tour="${tour.id}">Rozpocznij spacer</button>
+        </div>
+      `;
+      card.querySelector(`[data-start-tour="${tour.id}"]`)!.addEventListener('click', () => {
+        this.startTour(tour);
+        this.toggleGuide(false);
+      });
+      listEl.appendChild(card);
+    }
+  }
+
+  private startTour(tour: TourDefinition): void {
+    this.activeTour = tour;
+    this.activeTourStopIdx = 0;
+    this.tourStopAnnounced = false;
+    this.callbacks.onStartTour(tour.id);
+    this.renderActiveTourStop();
+    const s = tour.stops[0];
+    this.callbacks.onTeleportCoords(s.x + s.spawnOffset[0], s.z + s.spawnOffset[1], s.x, s.z);
+  }
+
+  private renderActiveTourStop(): void {
+    if (!this.activeTour) {
+      this.tourCardEl.style.display = 'none';
+      return;
+    }
+    const stop = this.activeTour.stops[this.activeTourStopIdx];
+    this.tourCardEl.style.display = 'flex';
+    this.tourStepEl.textContent = `${this.activeTour.name} • ${this.activeTourStopIdx + 1}/${this.activeTour.stops.length}`;
+    this.tourTitleEl.textContent = stop.title;
+    this.tourTextEl.textContent = stop.narration;
+    if (stop.photo) {
+      this.tourPhotoEl.src = stop.photo;
+      this.tourPhotoEl.alt = stop.title;
+      this.tourPhotoWrapEl.style.display = 'block';
+    } else {
+      this.tourPhotoWrapEl.style.display = 'none';
+    }
+    this.tourSpeakBtn.textContent = this.tourNarratorOn ? '⏹ Cisza' : '🔊 Lektor PL';
+    if (this.tourNarratorOn) {
+      speakPolish(`${stop.title}. ${stop.narration}`);
+    }
+  }
+
+  private stopTour(): void {
+    this.activeTour = null;
+    this.activeTourStopIdx = 0;
+    this.tourNarratorOn = false;
+    stopPolishSpeech();
+    this.tourCardEl.style.display = 'none';
+    this.callbacks.onStopTour();
+  }
+
+  private bindSearchEvents(): void {
+    interface SearchEntry {
+      title: string;
+      subtitle: string;
+      badge: string;
+      x: number;
+      z: number;
+      spawnOffset: [number, number];
+      score: number;
+      lm?: LandmarkData;
+    }
+
+    const renderSearch = (rawQuery: string) => {
+      const q = rawQuery.trim().toLowerCase().replace(/^markowa\s+/i, '');
+      if (!q) {
+        this.searchResultsEl.style.display = 'none';
+        this.searchResultsEl.innerHTML = '';
+        return;
+      }
+
+      const hits: SearchEntry[] = [];
+      for (const lm of this.data.landmarks) {
+        const hay = `${lm.name} ${lm.shortDesc}`.toLowerCase();
+        if (hay.includes(q)) {
+          hits.push({
+            title: lm.name,
+            subtitle: lm.era,
+            badge: 'Zabytek',
+            x: lm.x,
+            z: lm.z,
+            spawnOffset: lm.spawnOffset,
+            score: lm.name.toLowerCase().startsWith(q) ? 90 : 70,
+            lm,
+          });
+        }
+      }
+      for (const p of this.data.places || []) {
+        const hay = `${p.name} ${p.address} ${p.hamlet}`.toLowerCase();
+        if (hay.includes(q)) {
+          hits.push({
+            title: p.name,
+            subtitle: `${p.address} • ${p.hamlet}`,
+            badge: CATEGORY_LABELS[p.category],
+            x: p.x,
+            z: p.z,
+            spawnOffset: p.spawnOffset,
+            score: p.address.toLowerCase().includes(q) ? 95 : 75,
+          });
+        }
+      }
+      for (const h of this.data.hamlets || []) {
+        if (h.name.toLowerCase().includes(q)) {
+          hits.push({
+            title: h.name,
+            subtitle: 'Przysiółek / część wsi',
+            badge: 'Przysiółek',
+            x: h.x,
+            z: h.z,
+            spawnOffset: [0, 22],
+            score: 68,
+          });
+        }
+      }
+      for (const a of this.data.addresses || []) {
+        const numLow = a.num.toLowerCase();
+        const lblLow = (a.label || '').toLowerCase();
+        let sc = 0;
+        if (numLow === q) sc = 120;
+        else if (numLow.startsWith(q)) sc = 100;
+        else if (numLow.includes(q) || lblLow.includes(q)) sc = 60;
+        if (sc > 0) {
+          hits.push({
+            title: `Markowa ${a.num}`,
+            subtitle: a.label || 'Adres oficjalny PRG • 37-120',
+            badge: 'Adres',
+            x: a.x,
+            z: a.z,
+            spawnOffset: [0, 14],
+            score: sc,
+          });
+        }
+      }
+
+      hits.sort((a, b) => b.score - a.score || a.title.length - b.title.length);
+      const top = hits.slice(0, 8);
+      if (top.length === 0) {
+        this.searchResultsEl.innerHTML = `<div class="search-empty">Brak wyników w Markowej dla „${rawQuery}”</div>`;
+        this.searchResultsEl.style.display = 'flex';
+        return;
+      }
+
+      this.searchResultsEl.innerHTML = '';
+      for (const entry of top) {
+        const row = document.createElement('div');
+        row.className = 'search-item';
+        row.innerHTML = `
+          <div class="search-item-main">
+            <span class="search-item-title">${entry.title}</span>
+            <span class="search-item-sub">${entry.subtitle}</span>
+          </div>
+          <span class="search-badge">${entry.badge}</span>
+          <button class="search-pin-btn" title="Ustaw cel na kompasie">🎯</button>
+        `;
+        row.querySelector('.search-item-main')!.addEventListener('click', () => {
+          this.callbacks.onTeleportCoords(
+            entry.x + entry.spawnOffset[0],
+            entry.z + entry.spawnOffset[1],
+            entry.x,
+            entry.z
+          );
+          if (entry.lm) this.markDiscovered(entry.lm);
+          this.searchResultsEl.style.display = 'none';
+          this.searchInputEl.blur();
+        });
+        row.querySelector('.search-pin-btn')!.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.waypointCoords = { id: `search-${entry.title}`, x: entry.x, z: entry.z };
+          this.callbacks.onSetWaypointCoords(entry.x, entry.z);
+          this.searchResultsEl.style.display = 'none';
+          this.searchInputEl.blur();
+        });
+        this.searchResultsEl.appendChild(row);
+      }
+      this.searchResultsEl.style.display = 'flex';
+    };
+
+    this.searchInputEl.addEventListener('input', () => renderSearch(this.searchInputEl.value));
+    this.searchInputEl.addEventListener('focus', () => {
+      if (this.searchInputEl.value.trim()) renderSearch(this.searchInputEl.value);
+    });
+    this.searchInputEl.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape') {
+        this.searchInputEl.value = '';
+        this.searchResultsEl.style.display = 'none';
+        this.searchInputEl.blur();
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (!this.searchInputEl.contains(e.target as Node) && !this.searchResultsEl.contains(e.target as Node)) {
+        this.searchResultsEl.style.display = 'none';
+      }
+    });
   }
 
   private saveDiscovered(): void {
@@ -568,21 +859,66 @@ export class HudSystem {
     });
 
     root.querySelector('#btn-guide')!.addEventListener('click', () => this.toggleGuide());
+    root.querySelector('#btn-tour')!.addEventListener('click', () => {
+      this.toggleGuide(true);
+      this.tabSwitchers.find((t) => t.id === 'tours')?.select();
+    });
     root.querySelector('#btn-close-guide')!.addEventListener('click', () => this.toggleGuide(false));
 
-    // 3 Guide tabs
+    root.querySelector('#tour-speak-btn')!.addEventListener('click', () => {
+      this.tourNarratorOn = !this.tourNarratorOn;
+      if (!this.tourNarratorOn) {
+        stopPolishSpeech();
+        this.tourSpeakBtn.textContent = '🔊 Lektor PL';
+      } else if (this.activeTour) {
+        const st = this.activeTour.stops[this.activeTourStopIdx];
+        this.tourSpeakBtn.textContent = '⏹ Cisza';
+        speakPolish(`${st.title}. ${st.narration}`);
+      }
+    });
+    root.querySelector('#tour-go-btn')!.addEventListener('click', () => {
+      if (!this.activeTour) return;
+      const st = this.activeTour.stops[this.activeTourStopIdx];
+      this.callbacks.onTeleportCoords(st.x + st.spawnOffset[0], st.z + st.spawnOffset[1], st.x, st.z);
+    });
+    root.querySelector('#tour-prev-btn')!.addEventListener('click', () => {
+      if (!this.activeTour) return;
+      this.activeTourStopIdx = Math.max(0, this.activeTourStopIdx - 1);
+      this.tourStopAnnounced = false;
+      this.callbacks.onTourStopChange(this.activeTourStopIdx);
+      this.renderActiveTourStop();
+    });
+    root.querySelector('#tour-next-btn')!.addEventListener('click', () => {
+      if (!this.activeTour) return;
+      if (this.activeTourStopIdx < this.activeTour.stops.length - 1) {
+        this.activeTourStopIdx++;
+        this.tourStopAnnounced = false;
+        this.callbacks.onTourStopChange(this.activeTourStopIdx);
+        this.renderActiveTourStop();
+      } else {
+        this.stopTour();
+      }
+    });
+    root.querySelector('#tour-close-btn')!.addEventListener('click', () => this.stopTour());
+
+    this.bindSearchEvents();
+
+    // 4 Guide tabs
     const tabs = [
-      { btn: root.querySelector('#tab-landmarks')!, panel: root.querySelector('#panel-landmarks')! },
-      { btn: root.querySelector('#tab-places')!, panel: root.querySelector('#panel-places')! },
-      { btn: root.querySelector('#tab-timeline')!, panel: root.querySelector('#panel-timeline')! },
+      { id: 'landmarks', btn: root.querySelector('#tab-landmarks')!, panel: root.querySelector('#panel-landmarks')! },
+      { id: 'places', btn: root.querySelector('#tab-places')!, panel: root.querySelector('#panel-places')! },
+      { id: 'tours', btn: root.querySelector('#tab-tours')!, panel: root.querySelector('#panel-tours')! },
+      { id: 'timeline', btn: root.querySelector('#tab-timeline')!, panel: root.querySelector('#panel-timeline')! },
     ];
-    tabs.forEach((t) => {
-      t.btn.addEventListener('click', () => {
+    this.tabSwitchers = tabs.map((t) => {
+      const select = () => {
         tabs.forEach((other) => {
           other.btn.classList.toggle('active', other === t);
           other.panel.classList.toggle('active', other === t);
         });
-      });
+      };
+      t.btn.addEventListener('click', select);
+      return { id: t.id, select };
     });
 
     // Place category filter chips
@@ -812,6 +1148,17 @@ export class HudSystem {
 
     window.addEventListener('keydown', (e) => {
       if (welcomeEl.style.display !== 'none') return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if (e.key === '/') {
+        e.preventDefault();
+        this.searchInputEl.focus();
+        return;
+      }
 
       if (e.code === 'Digit1') {
         this.selectMode('walk');
@@ -1036,6 +1383,26 @@ export class HudSystem {
     } else {
       this.activeLandmark = null;
       this.promptEl.style.display = 'none';
+    }
+
+    if (this.activeTour) {
+      const st = this.activeTour.stops[this.activeTourStopIdx];
+      const dist = Math.hypot(playerX - st.x, playerZ - st.z);
+      this.tourDistEl.textContent = `${Math.round(dist)} m`;
+      if (dist <= 20 && !this.tourStopAnnounced) {
+        this.tourStopAnnounced = true;
+        this.discoveryToastEl.textContent = `🎧 Przystanek ${this.activeTourStopIdx + 1}: ${st.title}`;
+        this.discoveryToastEl.classList.add('visible');
+        if (this.discoveryToastTimer !== null) {
+          window.clearTimeout(this.discoveryToastTimer);
+        }
+        this.discoveryToastTimer = window.setTimeout(() => {
+          this.discoveryToastEl.classList.remove('visible');
+        }, 3200);
+        if (this.tourNarratorOn) {
+          speakPolish(`${st.title}. ${st.narration}`);
+        }
+      }
     }
 
     this.updateCompass(playerX, playerZ, playerYaw);

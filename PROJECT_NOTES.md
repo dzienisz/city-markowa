@@ -16,12 +16,13 @@
 
 | Źródło danych | Zakres i format | Wyniki / Statystyki w Markowej |
 |---|---|---|
-| **OpenStreetMap (Overpass API)** | Obrysy budynków, sieć dróg, cieki wodne, użytkowanie terenu, numery domów, punkty POI | **3248** budynków, **1410** odcinków dróg, **278** odcinków cieków (Markówka), **69** obszarów landuse, **100** punktów adresowych, **11** przysiółków, **3560** drzew |
-| **OpenTopoData EU-DEM 25m** | Siatka numerycznego modelu terenu (`40×40`) | Zakres wysokości **200,5–368,4 m n.p.m.** |
+| **OpenStreetMap (Overpass API)** | Obrysy budynków, sieć dróg, cieki wodne, użytkowanie terenu, punkty POI | **3248** budynków, **1410** odcinków dróg, **278** odcinków cieków (Markówka), **69** obszarów landuse, **11** przysiółków, **9600** drzew |
+| **GUGiK NMT 1 m LiDAR (`WCS DigitalTerrainModelFormatTIFF`)** | Wysokorozdzielcza siatka `400×400` zakodowana jako `uint16` (`public/data/dem_markowa.bin`, **313 KB**, dokładność `1 cm`) | Zakres **206,0–348,6 m n.p.m.** (`0` fallbacków), Kościół św. Doroty: `228,66 m n.p.m.` |
+| **GUGiK PRG (`PRG_PunktyAdresowe_1810`)** | Oficjalna baza punktów adresowych powiatu łańcuckiego przefiltrowana do Markowej | **1494** oficjalne numery domów w Markowej (indeksowane siatką przestrzenną `120 m`) |
 | **GUGiK Geoportal Ortofotomapa WMS** | 4 kafelki HighResolution `2048×2048` (`public/data/ortho_*.webp`) | Złożone w teksturę **4096×4096** zamaskowaną do granicy Markowej |
-| **GUGiK Modele 3D Budynków LoD2 (CityGML `1810_gml.zip`, CC BY 4.0)** | Dane LiDAR z wysokością okapu, wysokością kalenicy, typem dachu (`roofType`) i liczbą kondygnacji | **2357** wyekstrahowanych modeli w granicach wsi → **2585** dopasowanych budynków (`2442` dwuspadowe `gable`, `82` czterospadowe `hipped`, `43` płaskie z attyką `flat`, `18` jednospadowe `shed`) |
+| **GUGiK Modele 3D Budynków LoD2 (CityGML `1810_gml.zip`, CC BY 4.0)** | Triangulowane 1:1 połacie `RoofSurface` + `WallSurface` (`public/data/lod2_mesh.bin`, **3,57 MB**) | **2221** budynków 3D (`40 062` trójkątów ścian + `22 251` trójkątów dachów) |
 | **GUGiK BDOT10k (`1810_SHP.zip`, CC BY 4.0)** | Warstwy `OT_SKRP_L` (ciągi piesze) i `OT_BUBD_A` (kondygnacje) | **65** oficjalnych ciągów pieszych + **470** uzupełnień kondygnacji z puli **3046** budynków BDOT10k |
-| **OSM Details (`scripts/enrich-markowa-details.mjs`)** | Rzeczywiste przejścia, ogrodzenia i chodniki z Overpass | **29** przejść `highway=crossing`, **274** bariery (`fence`/`wall`/`hedge`), **82** ciągi piesze (+17 OSM) |
+| **OSM Details (`scripts/enrich-markowa-details.mjs`)** | Rzeczywiste przejścia, mury/żywopłoty i chodniki z Overpass | **29** przejść `highway=crossing`, **8** murów/żywopłotów (usunięto ciężkie grafitowe płotki — Opcja B), **82** ciągi piesze |
 | **Poly Haven (CC0) + Wikimedia Commons** | 27 tekstur 1K PBR (WebP) w `public/textures/` + 3 zdjęcia zabytków w `public/images/` | **4,3 MB** (kompresja z ~18 MB JPG) + **272 KB** zdjęć do modali (`muzeum.webp`, `kosciol.webp`, `skansen.webp`) |
 
 ### Historyczne przysiółki Markowej zaimplementowane w świecie
@@ -42,6 +43,7 @@
 - `scripts/enrich-markowa-places.mjs` (`npm run enrich-places`): dodaje przysiółki, 20 punktów usługowo-szkolnych, 100 kotwic adresowych i usuwa nakładające się generyczne bryły OSM (`suppressZones`).
 - `scripts/fetch-pbr-textures.mjs` (`npm run fetch-pbr`): pobiera 27 tekstur 1K PBR z API Poly Haven do `public/textures/`.
 - `scripts/enrich-gugik-data.py` (`npm run enrich-gugik`): parsuje archiwa GUGiK LoD2 (`1810_gml.zip`) oraz BDOT10k (`1810_SHP.zip`), przelicza `EPSG:2180 -> WGS84 -> [x, z]` i zapisuje realne parametry dachów, pięter oraz chodników do `public/data/markowa.json`.
+- `scripts/enrich-gugik-pro.py`: pobiera oficjalny rejestr adresów GUGiK PRG (`1494` numery w Markowej), siatkę LiDAR NMT 1 m z WCS (`dem_markowa.bin`, `400×400`) oraz trianguluje prawdziwe wielokąty `RoofSurface` + `WallSurface` z CityGML LoD2 (`lod2_mesh.bin`, `2221` budynków, round-trip `EPSG:2180` błąd `0,00081 m`).
 
 ### Moduły aplikacji (`src/`)
 - `src/types.ts`: typy TypeScript dla danych Markowej (`MarkowaData`, `BuildingData` z `rh/rf/lv`, `PlaceData`, `HamletData`, `AddressAnchor`, `sidewalks`).
@@ -50,15 +52,17 @@
 - `src/world/textures.ts`: hybrydowy silnik tekstur PBR (WebP) łączący prawdziwe mapy `Diffuse/Normal/Roughness` z Poly Haven z rysowanymi na canvasie 512×512 oknami (1–3 piętra) i mapą emisyjną do nocnego podświetlenia.
 - `src/world/buildings.ts`: generacja połączonej geometrii ~3250 budynków (5 typów dachów, gąsiory kalenicowe, kominy z cegły, okna zależne od kondygnacji, brak okien mieszkalnych w budynkach gospodarczych) oraz `CollisionGrid`.
 - `src/world/roadsAndWater.ts`: drogi asfaltowe PBR (`P-7b`, `P-1a`), podniesione chodniki z kostki brukowej i betonowe krawężniki z wycięciami na skrzyżowaniach/zjazdach (`6,2 m`), pasy `P-10` wyłącznie w realnych przejściach OSM, słupy energetyczne z przewodami wzdłuż DW 881, animowany potok Markówka, mostki i latarnie uliczne.
-- `src/world/fences.ts`: 274 rzeczywiste bariery OSM oraz przydrożne ogrodzenia posesji ze słupkami bramowymi wzdłuż DW 881.
+- `src/world/fences.ts`: Opcja B — wyłącznie rzeczywiste mury (`wall`) i żywopłoty (`hedge`) z OSM (bez sztucznych ogrodzeń przydrożnych i grafitowych płyt).
+- `src/world/crops.ts`: do ~16 000 falujących na wietrze kęp zbóż (pszenica, kukurydza, rzepak) na prawdziwych polach `farmland` z OSM, z podziałem na pasy i GPU wygaszaniem dystansowym (`95–145 m`).
+- `src/world/tourSystem.ts`: 3 szlaki „Spacer z Przewodnikiem” (*Szlak Rodziny Ulmów*, *Śladami Dawnej Wsi*, *Markowa Dziś*), złota wstęga trasy na terenie, pulsujący punkt przystanku i polski lektor Web Speech API (`pl-PL`).
 - `src/world/roadSigns.ts`: polskie znaki drogowe na ocynkowanych słupkach (`D-42`, `D-43`, `B-33 50/40`, `D-1`, `A-7`, `D-6` wyłącznie na realnych przejściach OSM, `A-17`, zielone tablice `E-1/E-2`, brązowe znaki turystyczne `E-22b`, słupki prowadzące `U-1a`).
 - `src/world/landmarks.ts`, `src/world/places.ts`: wierne fotograficznie modele zabytków (Muzeum Rodziny Ulmów z kortenu z bramą i Ścianą Pamięci, Kościół św. Doroty, Skansen), 3 szkół, piekarni, sklepów, usług oraz promień celu nawigacyjnego.
 - `src/world/trees.ts`: 9600 instancjonowanych drzew i 2200 krzewów zbudowanych z kart liści/igliwia (`alphaTest: 0.42`, falowanie na wietrze, tryb jesienny) oraz ~16 200 kęp trawy i kwiatów z wygaszaniem dystansowym w shaderze GPU (`70–105 m`).
-- `src/world/livingWorld.ts`, `src/world/skyAndLighting.ts`: spacerujący mieszkańcy, samochody ze światłami, krążące ptaki, proceduralne niebo z chmurami i gwiazdami, 3-kaskadowe cienie **`CSM`** (`maxFar: 300`, bezpieczne łańcuchowanie `onBeforeCompile` + `customProgramCacheKey`), 4 pory dnia, 4 stany pogody (w tym deszcz 3D) oraz środowisko odbić PMREM.
-- `src/world/locationResolver.ts`: rozpoznawanie aktualnego przysiółka, drogi i numeru pobliskiego domu dla niebieskiej tabliczki lokalizacyjnej.
+- `src/world/livingWorld.ts`, `src/world/skyAndLighting.ts`: spacerujący mieszkańcy, samochody zwalniające przed przejściami dla pieszych (światła stopu + pochylenie na górkach), 8 rowerzystów, krążące ptaki, proceduralne niebo z chmurami i gwiazdami, 3-kaskadowe cienie **`CSM`** (`maxFar: 300`, bezpieczne łańcuchowanie `onBeforeCompile` + `customProgramCacheKey`), 4 pory dnia, 4 stany pogody (w tym deszcz 3D) oraz środowisko odbić PMREM.
+- `src/world/locationResolver.ts`: rozpoznawanie aktualnego przysiółka, drogi i numeru pobliskiego domu (siatka przestrzenna `120 m` dla 1494 adresów PRG) dla niebieskiej tabliczki lokalizacyjnej.
 - `src/player/playerModels.ts`, `src/player/humanController.ts`: szczegółowe modele i fizyka dla 4 trybów — pieszy (`1`), rower (`2`), statek UFO z zielonym pilotem (`3`), samochód (`4`, `RLA 48M2`, światła stop/cofania/reflektory) + sterowanie dotykowe (mobile).
 - `src/audio/soundscape.ts`: przestrzenna synteza Web Audio (wiatr, szum Markówki, deszcz, ptaki/świerszcze, dzwon kościelny, kroki, rower, UFO, silnik auta).
-- `src/ui/hud.ts`, `src/style.css`: HUD z kompasem, tabliczką ulicy, licznikiem odkrytych zabytków `0/9`, 3-zakładkowym Przewodnikiem, realnymi zdjęciami Wikimedia Commons w modalu historii (`#story-modal`), kontrolkami dotykowymi (`@media (hover: none), (max-width: 820px)`) oraz interaktywną minimapą (klik-teleportacja, 5 poziomów zoomu, duży widok `⤢ Duża`, punkt celu PPM).
+- `src/ui/hud.ts`, `src/style.css`: HUD z kompasem, tabliczką ulicy, wyszukiwarką `Znajdź dom/miejsce [/]` (1494 adresy PRG), kartą aktywnego spaceru `🎧 Spacer`, licznikiem odkrytych zabytków `0/9`, 4-zakładkowym Przewodnikiem, realnymi zdjęciami Wikimedia Commons w modalu historii (`#story-modal`), kontrolkami dotykowymi oraz interaktywną minimapą.
 
 ---
 
@@ -84,10 +88,8 @@
 
 ## 5. Dalsza roadmapa i przyszłe źródła danych
 
-1. **GUGiK NMT 1 m LiDAR (`WCS DigitalTerrainModel`):** Zastąpienie siatki EU-DEM 25m gęstą rzeźbą terenu 1 m pozwoli odwzorować przydrożne rowy, nasypy i dokładne skarpy Markówki.
-2. **Pełna geometria połaci dachowych LoD2 (`RoofSurface`):** Bezpośrednie triangulowanie rzeczywistych wielokątów dachów CityGML dla złożonych obiektów (szkoły, zakłady, budynki wieloskrzydłowe z lukarnami).
-3. **Mapillary / Wikimedia Commons:** Wykorzystanie otwartych zdjęć z poziomu ulicy w Markowej jako referencji kolorystyki elewacji, ogrodzeń posesji, bram, żywopłotów oraz historycznych szyldów.
-4. **Optymalizacja paczki produkcyjnej (zrealizowano):**
-   - `manualChunks` w `vite.config.ts` wydziela `three-vendor` (~592 kB, gzip ~148 kB), pozostawiając kod aplikacji (`index-*.js`) na poziomie ~214 kB (gzip ~68,5 kB).
-   - Konwersja tekstur PBR, ortofotomap i zdjęć zabytków do **WebP** (`public/textures`, `public/data/ortho_*.webp`, `public/images/*.webp`) zmniejszyła transfer obrazów o ok. **75%**.
-5. **Kolejne źródła w przyszłości:** Street-level imagery / Mapillary, fotogrametryczne siatki `RoofSurface` dla obiektów złożonych oraz dalsze dopracowywanie detali wsi Markowa.
+1. **GUGiK NMT 1 m LiDAR (`WCS DigitalTerrainModelFormatTIFF`) — ZREALIZOWANO:** Siatka `400×400` (`dem_markowa.bin`, `313 KB`, `0` fallbacków) z dokładnością 1 cm i siatką terenu `300×300`.
+2. **Pełna geometria połaci dachowych LoD2 (`RoofSurface` + `WallSurface`) — ZREALIZOWANO:** Bezpośrednio triangulowane 2221 budynków CityGML (`lod2_mesh.bin`, `3,57 MB`, `62 313` trójkątów).
+3. **Pełny rejestr adresów GUGiK PRG + wyszukiwarka — ZREALIZOWANO:** 1494 oficjalne adresy Markowej + wyszukiwarka `/` w HUD.
+4. **Uprawy rolne, ruch drogowy i „Spacer z Przewodnikiem” — ZREALIZOWANO:** Łany zbóż/kukurydzy/rzepaku, auta zwalniające na przejściach + rowerzyści, 3 trasy z polskim lektorem Web Speech API.
+5. **Kolejne pomysły na przyszłość:** Zdjęcia street-level (Mapillary), tryb VR/WebXR oraz jeszcze dokładniejsze modele wnętrz głównych zabytków.

@@ -580,7 +580,11 @@ export class BuildingsSystem {
   private readonly roofMaterials: THREE.MeshStandardMaterial[] = [];
   private readonly roofBaseRoughness: number[] = [];
 
-  constructor(data: MarkowaData, terrain: TerrainSystem) {
+  constructor(
+    data: MarkowaData,
+    terrain: TerrainSystem,
+    lod2Buffer?: ArrayBuffer | null
+  ) {
     const wallPalettes = [
       { color: '#efe5d4', timber: false },
       { color: '#e6d3b3', timber: false },
@@ -608,16 +612,106 @@ export class BuildingsSystem {
     const ridgeGeoms: THREE.BufferGeometry[] = [];
     const chimneyGeoms: THREE.BufferGeometry[] = [];
 
+    // Parse optional real 3D triangulated GUGiK LoD2 RoofSurface + WallSurface binary
+    let hasLod2Mesh = false;
+    if (lod2Buffer && lod2Buffer.byteLength >= 8) {
+      const view = new DataView(lod2Buffer);
+      const magic =
+        String.fromCharCode(view.getUint8(0)) +
+        String.fromCharCode(view.getUint8(1)) +
+        String.fromCharCode(view.getUint8(2)) +
+        String.fromCharCode(view.getUint8(3));
+      if (magic === 'LOD2') {
+        hasLod2Mesh = true;
+        const numGroups = view.getUint32(4, true);
+        let offset = 8;
+        for (let g = 0; g < numGroups && offset + 8 <= lod2Buffer.byteLength; g++) {
+          const kind = view.getUint8(offset);
+          const palIdx = view.getUint8(offset + 1);
+          const levels = view.getUint8(offset + 2);
+          const withWin = view.getUint8(offset + 3) === 1;
+          const vertCount = view.getUint32(offset + 4, true);
+          offset += 8;
+          const byteLen = vertCount * 5 * 4;
+          if (offset + byteLen > lod2Buffer.byteLength || vertCount < 3) break;
+
+          const floats = new Float32Array(lod2Buffer, offset, vertCount * 5);
+          offset += byteLen;
+
+          const pos = new Float32Array(vertCount * 3);
+          const uv = new Float32Array(vertCount * 2);
+          const idx = new Uint32Array(vertCount);
+          for (let v = 0; v < vertCount; v++) {
+            pos[v * 3] = floats[v * 5];
+            pos[v * 3 + 1] = floats[v * 5 + 1];
+            pos[v * 3 + 2] = floats[v * 5 + 2];
+            uv[v * 2] = floats[v * 5 + 3];
+            uv[v * 2 + 1] = floats[v * 5 + 4];
+            idx[v] = v;
+          }
+
+          const geom = new THREE.BufferGeometry();
+          geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+          geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+          geom.setIndex(new THREE.BufferAttribute(idx, 1));
+          geom.computeVertexNormals();
+
+          if (kind === 0) {
+            const pClamped = Math.min(wallPalettes.length - 1, palIdx);
+            const fClamped = Math.max(1, Math.min(3, levels));
+            const bucketKey = `${pClamped}:${fClamped}:${withWin ? 1 : 0}`;
+            let bucket = wallBuckets.get(bucketKey);
+            if (!bucket) {
+              bucket = {
+                paletteIdx: pClamped,
+                levels: fClamped,
+                withWindows: withWin,
+                geoms: [],
+              };
+              wallBuckets.set(bucketKey, bucket);
+            }
+            bucket.geoms.push(geom);
+          } else if (kind === 1) {
+            const rClamped = Math.min(roofBuckets.length - 1, palIdx);
+            roofBuckets[rClamped].push(geom);
+          } else if (kind === 2) {
+            flatRoofGeoms.push(geom);
+          } else {
+            geom.dispose();
+          }
+        }
+      }
+    }
+
     data.buildings.forEach((b, idx) => {
       if (b.p.length < 3) return;
       this.collision.addPolygon(b.p);
 
       let minGroundY = Infinity;
+      let cx = 0;
+      let cz = 0;
       for (const [vx, vz] of b.p) {
         const y = terrain.getHeightAt(vx, vz);
         if (y < minGroundY) minGroundY = y;
+        cx += vx;
+        cz += vz;
       }
+      cx /= b.p.length;
+      cz /= b.p.length;
       const baseY = minGroundY - 1.2;
+
+      // Skip procedural walls/roof when real triangulated LoD2 mesh is loaded for this building
+      if (hasLod2Mesh && b.lod2 === 1) {
+        const isResidential =
+          b.t === 'house' || b.t === 'detached' || b.t === 'presbytery';
+        if (isResidential) {
+          const eaveTop = minGroundY + b.h;
+          chimneyGeoms.push(
+            buildChimneyGeometry(cx + (idx % 2 === 0 ? 1.1 : -1.1), cz, eaveTop + 0.1, eaveTop + (b.rh ?? 1.8) + 1.05)
+          );
+        }
+        return;
+      }
 
       const { walls, roof, ridge, chimney, levels, isFlat } = buildBuildingGeometry(b, baseY, idx);
 
@@ -724,6 +818,7 @@ export class BuildingsSystem {
           color: 0x3b3e42,
           roughness: 0.92,
           metalness: 0.05,
+          side: THREE.DoubleSide,
         });
         this.roofMaterials.push(flatMat);
         this.roofBaseRoughness.push(0.92);

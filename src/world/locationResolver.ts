@@ -1,4 +1,4 @@
-import { MarkowaData, RoadKind } from '../types';
+import { AddressAnchor, MarkowaData, RoadKind } from '../types';
 
 export interface LocationPlaque {
   hamlet: string;
@@ -37,11 +37,23 @@ function distSqToSegment(
 
 export class LocationResolver {
   private readonly cellSize = 50;
+  private readonly addrCellSize = 120;
   private readonly roadGrid = new Map<string, RoadSegmentItem[]>();
+  private readonly addrGrid = new Map<string, AddressAnchor[]>();
   private readonly data: MarkowaData;
 
   constructor(data: MarkowaData) {
     this.data = data;
+
+    for (const a of data.addresses || []) {
+      const key = `${Math.floor(a.x / this.addrCellSize)},${Math.floor(a.z / this.addrCellSize)}`;
+      let list = this.addrGrid.get(key);
+      if (!list) {
+        list = [];
+        this.addrGrid.set(key, list);
+      }
+      list.push(a);
+    }
 
     for (const r of data.roads) {
       for (let i = 1; i < r.p.length; i++) {
@@ -137,18 +149,26 @@ export class LocationResolver {
       roadTitle = `Droga polna / ścieżka — ${hamlet}`;
     }
 
-    // 4. Nearest real Markowa house number anchor
+    // 4. Nearest real Markowa house number anchor (O(1) spatial hash over ~1500+ PRG points)
     let detailLine = 'Markowa • 37-120 (pow. łańcucki)';
-    let bestAddrDist = 240;
+    let bestAddrDistSq = 240 * 240;
     let bestAddrNum = '';
     let bestAddrName = '';
 
-    for (const a of this.data.addresses || []) {
-      const d = Math.hypot(x - a.x, z - a.z);
-      if (d < bestAddrDist) {
-        bestAddrDist = d;
-        bestAddrNum = a.num;
-        bestAddrName = a.label || '';
+    const agx = Math.floor(x / this.addrCellSize);
+    const agz = Math.floor(z / this.addrCellSize);
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        const list = this.addrGrid.get(`${agx + dx},${agz + dz}`);
+        if (!list) continue;
+        for (const a of list) {
+          const dSq = (x - a.x) * (x - a.x) + (z - a.z) * (z - a.z);
+          if (dSq < bestAddrDistSq) {
+            bestAddrDistSq = dSq;
+            bestAddrNum = a.num;
+            bestAddrName = a.label || '';
+          }
+        }
       }
     }
 

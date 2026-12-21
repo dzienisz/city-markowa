@@ -274,6 +274,12 @@ export class HumanController {
 
   private bindEvents(): void {
     window.addEventListener('keydown', (e) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
       this.keys.add(e.code);
     });
 

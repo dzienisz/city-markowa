@@ -69,6 +69,7 @@ export interface BuildingData {
   rh?: number;
   rf?: RoofShape;
   lv?: number;
+  lod2?: 1;
 }
 
 export interface RoadData {
@@ -111,6 +112,10 @@ export interface ElevationGrid {
   minElev: number;
   maxElev: number;
   values: number[];
+  demUrl?: string;
+  demCols?: number;
+  demRows?: number;
+  demScale?: number;
 }
 
 export interface MarkowaMeta {
@@ -131,6 +136,12 @@ export interface MarkowaMeta {
     landuses: number;
     trees: number;
     boundaryPoints: number;
+    lod2Matched?: number;
+    sidewalks?: number;
+    crossings?: number;
+    fences?: number;
+    addresses?: number;
+    lod2Meshes?: number;
   };
 }
 
