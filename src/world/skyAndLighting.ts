@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
+import { QualityProfile } from '../config/quality';
 import { TimeOfDay, WeatherType } from '../types';
 
 export interface MoodConfig {
@@ -167,7 +168,8 @@ export class SkyAndLightingSystem {
   constructor(
     scene: THREE.Scene,
     renderer: THREE.WebGLRenderer,
-    camera: THREE.PerspectiveCamera
+    camera: THREE.PerspectiveCamera,
+    profile: QualityProfile
   ) {
     this.scene = scene;
 
@@ -181,13 +183,13 @@ export class SkyAndLightingSystem {
     this.hemiLight = new THREE.HemisphereLight(0x99c8f0, 0x5c6b43, 0.85);
     scene.add(this.hemiLight);
 
-    // 3-cascade Cascaded Shadow Maps (sharp near player, wide village coverage)
+    // Cascaded Shadow Maps scaled cleanly to the active quality profile
     this.csm = new CSM({
-      maxFar: 300,
-      cascades: 3,
+      maxFar: profile.shadowMaxFar,
+      cascades: profile.csmCascades,
       mode: 'practical',
       parent: scene,
-      shadowMapSize: 2048,
+      shadowMapSize: profile.shadowMapSize,
       lightDirection: new THREE.Vector3(-95, -130, -75).normalize(),
       lightIntensity: 2.35,
       camera,
@@ -196,7 +198,7 @@ export class SkyAndLightingSystem {
       lightFar: 900,
       lightMargin: 120,
     });
-    this.csm.fade = true;
+    this.csm.fade = profile.csmCascades > 1;
 
     const skyGeom = new THREE.SphereGeometry(5200, 32, 20);
     this.skyMat = new THREE.ShaderMaterial({

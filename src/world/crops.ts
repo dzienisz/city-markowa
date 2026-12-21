@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { QualityProfile } from '../config/quality';
 import { MarkowaData } from '../types';
 import { pointInPolygon, TerrainSystem } from './terrain';
 
@@ -175,7 +176,7 @@ export class CropsSystem {
   private maizeMat: THREE.MeshStandardMaterial | null = null;
   private canolaMat: THREE.MeshStandardMaterial | null = null;
 
-  constructor(data: MarkowaData, terrain: TerrainSystem) {
+  constructor(data: MarkowaData, terrain: TerrainSystem, profile: QualityProfile) {
     const farmlands = data.landuses
       .filter((l) => l.k === 'farmland' && l.p.length >= 3)
       .map((l) => toBBox(l.p));
@@ -257,7 +258,7 @@ export class CropsSystem {
       maize: [],
       canola: [],
     };
-    const MAX_TOTAL = 16000;
+    const MAX_TOTAL = profile.maxCrops;
     let total = 0;
     const maxR = 1750;
 
@@ -312,7 +313,7 @@ export class CropsSystem {
                cOrigin = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
                cDist = length(cOrigin.xz - cameraPosition.xz);
              #endif
-             float cFade = 1.0 - smoothstep(95.0, 145.0, cDist);
+             float cFade = 1.0 - smoothstep(75.0, 120.0, cDist);
              transformed *= cFade;
              float cTip = max(0.0, transformed.y);
              float wave = sin(uWindTime * 1.9 + cOrigin.x * 0.075 + cOrigin.z * 0.055);

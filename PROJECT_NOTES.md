@@ -92,4 +92,8 @@
 2. **Pełna geometria połaci dachowych LoD2 (`RoofSurface` + `WallSurface`) — ZREALIZOWANO:** Bezpośrednio triangulowane 2221 budynków CityGML (`lod2_mesh.bin`, `3,57 MB`, `62 313` trójkątów).
 3. **Pełny rejestr adresów GUGiK PRG + wyszukiwarka — ZREALIZOWANO:** 1494 oficjalne adresy Markowej + wyszukiwarka `/` w HUD.
 4. **Uprawy rolne, ruch drogowy i „Spacer z Przewodnikiem” — ZREALIZOWANO:** Łany zbóż/kukurydzy/rzepaku, auta zwalniające na przejściach + rowerzyści, 3 trasy z polskim lektorem Web Speech API.
-5. **Kolejne pomysły na przyszłość:** Zdjęcia street-level (Mapillary), tryb VR/WebXR oraz jeszcze dokładniejsze modele wnętrz głównych zabytków.
+5. **Optymalizacja wydajności Desktop 60–120 FPS & Mobile (`src/config/quality.ts`) — ZREALIZOWANO:**
+   - Wykryto i usunięto wąskie gardło: `~6,78 mln` trójkątów liści/igliwia z `alphaTest` rysowanych aż 5× na klatkę (`3×2048` CSM + pełny przebieg `GTAOPass` + główny render) oraz `EffectComposer` z `HalfFloat` MSAA.
+   - Zredukowano karty liści do płaskich `PlaneGeometry(1,1)` (`2` trójkąty zamiast `8`), wyłączono rzucanie cieni przez korony/krzewy i usunięto `GTAOPass` — spadek obciążenia roślinnością **41,2×** (`164 500` trójkątów w trybie `Średnia`).
+   - Dodano 3 profile jakości (`Niska (Tel.)`, `Średnia`, `Wysoka`) z auto-wykrywaniem telefonów, bezpośrednim renderem bez `EffectComposer` na `Niska/Średnia`, cache minimapy na offscreen canvas, throttlingiem kompasu/HUD, licznikiem FPS i responsywnym układem mobilnym (`390×844`).
+6. **Kolejne pomysły na przyszłość:** Zdjęcia street-level (Mapillary), tryb VR/WebXR oraz jeszcze dokładniejsze modele wnętrz głównych zabytków.

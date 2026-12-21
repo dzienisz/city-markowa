@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { QualityProfile } from '../config/quality';
 import { MarkowaData } from '../types';
 import { TerrainSystem } from './terrain';
 
@@ -46,7 +47,6 @@ function buildWoodBarkTexture(baseHex = '#523b29', darkHex = '#2e1f14'): THREE.C
   return tex;
 }
 
-// High-value neutral-tinted RGBA conifer bough card for instanceColor tinting
 function buildConiferBoughTexture(): THREE.CanvasTexture {
   const S = 256;
   const c = document.createElement('canvas');
@@ -55,7 +55,6 @@ function buildConiferBoughTexture(): THREE.CanvasTexture {
   const ctx = c.getContext('2d')!;
   ctx.clearRect(0, 0, S, S);
 
-  // Subtle woody center twig running upward
   ctx.strokeStyle = 'rgba(108, 86, 66, 0.96)';
   ctx.lineWidth = 7;
   ctx.lineCap = 'round';
@@ -64,7 +63,6 @@ function buildConiferBoughTexture(): THREE.CanvasTexture {
   ctx.quadraticCurveTo(S * 0.49, S * 0.52, S * 0.5, S * 0.14);
   ctx.stroke();
 
-  // Radiating spruce needle sprays (brighter toward outer tips for natural baked AO)
   const rng = (n: number) => {
     const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
     return s - Math.floor(s);
@@ -77,7 +75,6 @@ function buildConiferBoughTexture(): THREE.CanvasTexture {
     for (const side of [-1, 1]) {
       const tipX = S * 0.5 + side * spread * (0.8 + rng(b * 3 + side) * 0.25);
       const tipY = baseY - 12 - rng(b * 7 + side) * 18;
-      // Lateral branchlet
       ctx.strokeStyle = 'rgba(128, 122, 108, 0.92)';
       ctx.lineWidth = 2.6 * (1 - t * 0.4);
       ctx.beginPath();
@@ -85,7 +82,6 @@ function buildConiferBoughTexture(): THREE.CanvasTexture {
       ctx.quadraticCurveTo((S * 0.5 + tipX) * 0.5, baseY + 6, tipX, tipY);
       ctx.stroke();
 
-      // Dense needles along each branchlet
       const needleCount = 26;
       for (let n = 0; n < needleCount; n++) {
         const nt = n / (needleCount - 1);
@@ -114,7 +110,6 @@ function buildConiferBoughTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-// High-value neutral-tinted RGBA leaf cluster card (variant: 'oak' | 'birch' | 'orchard' | 'shrub')
 function buildBroadleafClusterTexture(
   variant: 'oak' | 'birch' | 'orchard' | 'shrub'
 ): THREE.CanvasTexture {
@@ -130,7 +125,6 @@ function buildBroadleafClusterTexture(
     return s - Math.floor(s);
   };
 
-  // Internal fine twigs
   ctx.strokeStyle = variant === 'birch' ? '#b8a895' : '#8a725a';
   ctx.lineCap = 'round';
   const twigCount = variant === 'shrub' ? 7 : 6;
@@ -144,7 +138,7 @@ function buildBroadleafClusterTexture(
     ctx.stroke();
   }
 
-  const leafCount = variant === 'oak' ? 92 : variant === 'birch' ? 78 : variant === 'orchard' ? 84 : 88;
+  const leafCount = variant === 'oak' ? 96 : variant === 'birch' ? 82 : variant === 'orchard' ? 88 : 90;
   const cxBase = S * 0.5;
   const cyBase = variant === 'shrub' ? S * 0.54 : S * 0.5;
 
@@ -164,7 +158,6 @@ function buildBroadleafClusterTexture(
           : 12 + rng(i * 13) * 9;
     const ry = rx * (variant === 'birch' ? 0.62 : 0.72);
 
-    // High-value grayscale-green leaf tones for clean multiplication with instanceColor
     const v = Math.round(148 + edgeFactor * 74 + rng(i * 19) * 32);
     const rCol = Math.min(255, v - 4);
     const gCol = Math.min(255, v + 10);
@@ -177,8 +170,6 @@ function buildBroadleafClusterTexture(
     ctx.beginPath();
     ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
     ctx.fill();
-
-    // Subtle sunlit leaf vein highlight
     ctx.strokeStyle = `rgba(255, 255, 240, 0.24)`;
     ctx.lineWidth = 1.1;
     ctx.beginPath();
@@ -188,7 +179,6 @@ function buildBroadleafClusterTexture(
     ctx.restore();
   }
 
-  // Faint white blossom accents on orchard leaf cards (tinted delicately by instanceColor)
   if (variant === 'orchard') {
     for (let i = 0; i < 8; i++) {
       const bx = cxBase + (rng(i * 41) - 0.5) * S * 0.62;
@@ -206,25 +196,15 @@ function buildBroadleafClusterTexture(
   return tex;
 }
 
-function makeCurvedLeafCard(
-  w: number,
-  h: number,
-  bend = 0.22
-): THREE.BufferGeometry {
-  const g = new THREE.PlaneGeometry(w, h, 2, 2);
-  const pos = g.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i) / (w * 0.5 || 1);
-    const y = pos.getY(i) / (h * 0.5 || 1);
-    pos.setZ(i, -(x * x + y * y) * bend);
-  }
-  g.computeVertexNormals();
-  return g;
+// Flat 2-triangle card (4x faster than 2x2 subdivided cards while keeping crisp foliage silhouettes)
+function makeFlatLeafCard(w: number, h: number): THREE.BufferGeometry {
+  return new THREE.PlaneGeometry(w, h, 1, 1);
 }
 
 export class TreesSystem {
   public readonly group = new THREE.Group();
   private readonly windUniform = { value: 0 };
+  private readonly profile: QualityProfile;
   private broadleafInst: THREE.InstancedMesh | null = null;
   private birchInst: THREE.InstancedMesh | null = null;
   private orchardInst: THREE.InstancedMesh | null = null;
@@ -234,9 +214,19 @@ export class TreesSystem {
   private orchardCount = 0;
   private shrubCount = 0;
 
-  constructor(data: MarkowaData, terrain: TerrainSystem) {
+  constructor(data: MarkowaData, terrain: TerrainSystem, profile: QualityProfile) {
+    this.profile = profile;
+
+    // On low/mobile tier, keep the trees closest to village center / DW 881
+    let sourceTrees = data.trees;
+    if (sourceTrees.length > profile.maxTrees) {
+      sourceTrees = [...sourceTrees]
+        .sort((a, b) => a[0] * a[0] + a[1] * a[1] - (b[0] * b[0] + b[1] * b[1]))
+        .slice(0, profile.maxTrees);
+    }
+
     const bySpecies: [number, number, number][][] = [[], [], [], []];
-    for (const [x, z, species, scale] of data.trees) {
+    for (const [x, z, species, scale] of sourceTrees) {
       const s = Math.min(3, Math.max(0, species | 0));
       bySpecies[s].push([x, z, scale]);
     }
@@ -245,23 +235,36 @@ export class TreesSystem {
     this.buildBroadleaf(bySpecies[1], terrain);
     this.buildBirches(bySpecies[2], terrain);
     this.buildOrchardTrees(bySpecies[3], terrain);
-    this.buildShrubsAndBushes(data, terrain);
-    this.buildMeadowGrass(data, terrain);
+    this.buildShrubsAndBushes(sourceTrees, terrain);
+    this.buildMeadowGrass(data, sourceTrees, terrain);
   }
 
   private applyWindSway(
     mat: THREE.MeshStandardMaterial,
     swayStrength = 0.05,
-    cacheKey = 'tree-wind'
+    cacheKey = 'tree-wind',
+    cullFar = 0
   ): void {
-    mat.customProgramCacheKey = () => `${cacheKey}-${swayStrength.toFixed(3)}`;
+    const cullNear = cullFar > 0 ? Math.round(cullFar * 0.7) : 0;
+    mat.customProgramCacheKey = () => `${cacheKey}-${swayStrength.toFixed(3)}-${cullFar}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uWindTime = this.windUniform;
+      const cullSnippet =
+        cullFar > 0
+          ? `float instDist = 0.0;
+             #ifdef USE_INSTANCING
+               vec3 instOrg = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+               instDist = length(instOrg.xz - cameraPosition.xz);
+             #endif
+             float instFade = 1.0 - smoothstep(${cullNear.toFixed(1)}, ${cullFar.toFixed(1)}, instDist);
+             transformed *= instFade;`
+          : '';
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>\nuniform float uWindTime;`)
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
+           ${cullSnippet}
            float treePhase = 0.0;
            #ifdef USE_INSTANCING
              treePhase = instanceMatrix[3][0] * 0.13 + instanceMatrix[3][2] * 0.11;
@@ -278,34 +281,25 @@ export class TreesSystem {
   private buildConifers(list: [number, number, number][], terrain: TerrainSystem): void {
     if (list.length === 0) return;
 
-    const trunkGeom = new THREE.CylinderGeometry(0.09, 0.27, 7.6, 7);
+    const trunkGeom = new THREE.CylinderGeometry(0.09, 0.27, 7.6, 6);
     trunkGeom.translate(0, 3.8, 0);
 
-    // 8 overlapping drooping star tiers of textured bough cards
+    // 6 overlapping tiers × 2 crossed angled flat cards = 12 cards (24 tris/tree vs 208 before!)
     const cards: THREE.BufferGeometry[] = [];
-    const tierCount = 8;
+    const tierCount = 6;
     for (let t = 0; t < tierCount; t++) {
       const f = t / (tierCount - 1);
-      const y = 2.0 + f * 6.0;
-      const cardW = THREE.MathUtils.lerp(2.75, 0.85, f);
-      const cardH = THREE.MathUtils.lerp(2.65, 1.1, f);
-      const arms = t < tierCount - 2 ? 3 : 2;
-      const baseRot = t * 0.72;
-      for (let a = 0; a < arms; a++) {
-        const ang = baseRot + (a * Math.PI * 2) / arms;
-        const c = makeCurvedLeafCard(cardW, cardH, 0.34);
-        // Lay almost flat and droop slightly outward
-        c.rotateX(-Math.PI * 0.41 + f * 0.08);
+      const y = 2.0 + f * 5.9;
+      const cardW = THREE.MathUtils.lerp(3.25, 1.05, f);
+      const cardH = THREE.MathUtils.lerp(3.05, 1.35, f);
+      const baseRot = t * 0.56;
+      for (let a = 0; a < 2; a++) {
+        const ang = baseRot + a * (Math.PI * 0.5);
+        const c = makeFlatLeafCard(cardW, cardH);
+        c.rotateX(-Math.PI * 0.34 + f * 0.1);
         c.rotateY(ang);
-        c.translate(Math.sin(ang) * cardW * 0.14, y, Math.cos(ang) * cardW * 0.14);
+        c.translate(0, y, 0);
         cards.push(c);
-      }
-      // Subtle vertical cross-card on lower tiers for fuller side silhouettes
-      if (t % 2 === 0 && t < tierCount - 1) {
-        const v = makeCurvedLeafCard(cardW * 0.92, cardH * 0.78, 0.2);
-        v.rotateY(baseRot + Math.PI * 0.25);
-        v.translate(0, y + 0.15, 0);
-        cards.push(v);
       }
     }
     const crownGeom = mergeGeometries(cards, false)!;
@@ -323,13 +317,14 @@ export class TreesSystem {
       roughness: 0.84,
       metalness: 0.0,
     });
-    this.applyWindSway(crownMat, 0.036, 'conifer-cards');
+    this.applyWindSway(crownMat, 0.036, 'conifer-cards-opt');
 
     const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, list.length);
     const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, list.length);
-    trunkInst.castShadow = true;
+    // Avoid millions of alpha-tested shadow triangles per frame; trunks still ground trees
+    trunkInst.castShadow = this.profile.tier !== 'low';
     trunkInst.receiveShadow = true;
-    crownInst.castShadow = true;
+    crownInst.castShadow = false;
     crownInst.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
@@ -356,45 +351,35 @@ export class TreesSystem {
   private buildBroadleaf(list: [number, number, number][], terrain: TerrainSystem): void {
     if (list.length === 0) return;
 
-    // Trunk + 3 spreading main branches for visible interior structure through leaf cards
     const trunkParts: THREE.BufferGeometry[] = [];
-    const mainTrunk = new THREE.CylinderGeometry(0.13, 0.3, 3.2, 7);
+    const mainTrunk = new THREE.CylinderGeometry(0.13, 0.3, 3.2, 6);
     mainTrunk.translate(0, 1.6, 0);
     trunkParts.push(mainTrunk);
-    for (let i = 0; i < 3; i++) {
-      const ang = (i * Math.PI * 2) / 3 + 0.4;
-      const br = new THREE.CylinderGeometry(0.05, 0.11, 2.1, 5);
-      br.translate(0, 1.05, 0);
-      br.rotateZ(0.48);
-      br.rotateY(ang);
+    for (let i = 0; i < 2; i++) {
+      const br = new THREE.CylinderGeometry(0.05, 0.11, 2.0, 5);
+      br.translate(0, 1.0, 0);
+      br.rotateZ(0.46 * (i === 0 ? 1 : -1));
+      br.rotateY(i * 1.9);
       br.translate(0, 2.35, 0);
       trunkParts.push(br);
     }
     const trunkGeom = mergeGeometries(trunkParts, false)!;
     trunkParts.forEach((g) => g.dispose());
 
-    // 16 angled curved leaf cards forming airy natural canopy
+    // 8 lush angled flat leaf cards = 16 tris/tree (down from 128!)
     const cardParts: THREE.BufferGeometry[] = [];
     const cardSpecs = [
-      { x: 0, y: 4.55, z: 0, rx: 0.25, ry: 0.0, s: 3.1 },
-      { x: 0, y: 4.45, z: 0, rx: -0.22, ry: 1.57, s: 3.0 },
-      { x: 0, y: 5.45, z: 0, rx: -1.15, ry: 0.4, s: 2.85 },
-      { x: 0.95, y: 4.1, z: 0.65, rx: 0.35, ry: 0.6, s: 2.55 },
-      { x: -0.95, y: 4.05, z: 0.6, rx: -0.35, ry: 2.4, s: 2.55 },
-      { x: 0.9, y: 4.2, z: -0.7, rx: 0.28, ry: -0.8, s: 2.5 },
-      { x: -0.88, y: 4.15, z: -0.72, rx: -0.28, ry: -2.2, s: 2.5 },
-      { x: 0.25, y: 3.7, z: 1.25, rx: 0.55, ry: 0.15, s: 2.3 },
-      { x: -0.25, y: 3.75, z: -1.2, rx: -0.5, ry: 3.0, s: 2.3 },
-      { x: 1.32, y: 3.8, z: 0.05, rx: 0.18, ry: 1.45, s: 2.25 },
-      { x: -1.28, y: 3.82, z: -0.05, rx: -0.18, ry: 1.65, s: 2.25 },
-      { x: 0.72, y: 5.1, z: 0.52, rx: -0.68, ry: 0.9, s: 2.35 },
-      { x: -0.7, y: 5.05, z: 0.48, rx: -0.68, ry: 2.2, s: 2.35 },
-      { x: 0.66, y: 5.12, z: -0.55, rx: -0.62, ry: -0.9, s: 2.3 },
-      { x: -0.66, y: 5.08, z: -0.52, rx: -0.62, ry: -2.3, s: 2.3 },
-      { x: 0.05, y: 5.85, z: 0.05, rx: -1.35, ry: 1.9, s: 2.2 },
+      { x: 0, y: 4.55, z: 0, rx: 0.22, ry: 0.0, s: 3.65 },
+      { x: 0, y: 4.5, z: 0, rx: -0.2, ry: 1.57, s: 3.55 },
+      { x: 0, y: 5.5, z: 0, rx: -1.18, ry: 0.4, s: 3.3 },
+      { x: 0.92, y: 4.15, z: 0.68, rx: 0.36, ry: 0.72, s: 2.95 },
+      { x: -0.92, y: 4.1, z: 0.62, rx: -0.35, ry: 2.35, s: 2.95 },
+      { x: 0.88, y: 4.2, z: -0.72, rx: 0.3, ry: -0.82, s: 2.9 },
+      { x: -0.86, y: 4.18, z: -0.7, rx: -0.3, ry: -2.25, s: 2.9 },
+      { x: 0.04, y: 4.95, z: 0.04, rx: -0.72, ry: 2.0, s: 3.0 },
     ];
     for (const sp of cardSpecs) {
-      const c = makeCurvedLeafCard(sp.s, sp.s * 0.92, 0.28);
+      const c = makeFlatLeafCard(sp.s, sp.s * 0.92);
       c.rotateX(sp.rx);
       c.rotateY(sp.ry);
       c.translate(sp.x, sp.y, sp.z);
@@ -414,13 +399,13 @@ export class TreesSystem {
       side: THREE.DoubleSide,
       roughness: 0.82,
     });
-    this.applyWindSway(crownMat, 0.042, 'broadleaf-cards');
+    this.applyWindSway(crownMat, 0.042, 'broadleaf-cards-opt');
 
     const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, list.length);
     const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, list.length);
-    trunkInst.castShadow = true;
+    trunkInst.castShadow = this.profile.tier !== 'low';
     trunkInst.receiveShadow = true;
-    crownInst.castShadow = true;
+    crownInst.castShadow = false;
     crownInst.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
@@ -448,39 +433,21 @@ export class TreesSystem {
   private buildBirches(list: [number, number, number][], terrain: TerrainSystem): void {
     if (list.length === 0) return;
 
-    const trunkParts: THREE.BufferGeometry[] = [];
-    const t0 = new THREE.CylinderGeometry(0.07, 0.16, 4.4, 7);
-    t0.translate(0, 2.2, 0);
-    trunkParts.push(t0);
-    for (let i = 0; i < 2; i++) {
-      const br = new THREE.CylinderGeometry(0.03, 0.06, 1.8, 5);
-      br.translate(0, 0.9, 0);
-      br.rotateZ(0.38 * (i === 0 ? 1 : -1));
-      br.rotateY(i * 1.4);
-      br.translate(0, 3.2, 0);
-      trunkParts.push(br);
-    }
-    const trunkGeom = mergeGeometries(trunkParts, false)!;
-    trunkParts.forEach((g) => g.dispose());
+    const trunkGeom = new THREE.CylinderGeometry(0.07, 0.16, 4.4, 6);
+    trunkGeom.translate(0, 2.2, 0);
 
-    // 12 light airy leaf cards for graceful silver birch silhouette
+    // 6 light airy flat leaf cards = 12 tris/tree (down from 96!)
     const cardParts: THREE.BufferGeometry[] = [];
     const specs = [
-      { x: 0, y: 4.85, z: 0, rx: 0.15, ry: 0.0, s: 2.45 },
-      { x: 0, y: 4.9, z: 0, rx: -0.15, ry: 1.57, s: 2.45 },
-      { x: 0.65, y: 4.35, z: 0.4, rx: 0.35, ry: 0.7, s: 2.1 },
-      { x: -0.6, y: 4.45, z: -0.35, rx: -0.3, ry: 2.3, s: 2.1 },
-      { x: 0.55, y: 4.5, z: -0.5, rx: 0.25, ry: -0.7, s: 2.0 },
-      { x: -0.58, y: 4.2, z: 0.52, rx: -0.25, ry: -2.2, s: 2.0 },
-      { x: 0.35, y: 5.55, z: 0.2, rx: -0.65, ry: 0.4, s: 2.05 },
-      { x: -0.35, y: 5.6, z: -0.2, rx: -0.65, ry: 2.7, s: 2.05 },
-      { x: 0.05, y: 6.15, z: 0.05, rx: -1.1, ry: 1.1, s: 1.85 },
-      { x: 0.0, y: 3.9, z: 0.72, rx: 0.55, ry: 0.1, s: 1.85 },
-      { x: 0.0, y: 3.95, z: -0.72, rx: -0.55, ry: 3.05, s: 1.85 },
-      { x: 0.75, y: 5.0, z: -0.1, rx: -0.35, ry: 1.45, s: 1.8 },
+      { x: 0, y: 4.85, z: 0, rx: 0.18, ry: 0.0, s: 2.9 },
+      { x: 0, y: 4.9, z: 0, rx: -0.18, ry: 1.57, s: 2.85 },
+      { x: 0.62, y: 4.4, z: 0.42, rx: 0.35, ry: 0.72, s: 2.45 },
+      { x: -0.58, y: 4.45, z: -0.38, rx: -0.32, ry: 2.32, s: 2.45 },
+      { x: 0.08, y: 5.75, z: 0.05, rx: -1.05, ry: 0.85, s: 2.45 },
+      { x: 0.0, y: 4.1, z: 0.65, rx: 0.5, ry: 0.1, s: 2.25 },
     ];
     for (const sp of specs) {
-      const c = makeCurvedLeafCard(sp.s, sp.s * 1.12, 0.24);
+      const c = makeFlatLeafCard(sp.s, sp.s * 1.1);
       c.rotateX(sp.rx);
       c.rotateY(sp.ry);
       c.translate(sp.x, sp.y, sp.z);
@@ -500,12 +467,12 @@ export class TreesSystem {
       side: THREE.DoubleSide,
       roughness: 0.78,
     });
-    this.applyWindSway(crownMat, 0.055, 'birch-cards');
+    this.applyWindSway(crownMat, 0.055, 'birch-cards-opt');
 
     const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, list.length);
     const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, list.length);
-    trunkInst.castShadow = true;
-    crownInst.castShadow = true;
+    trunkInst.castShadow = this.profile.tier !== 'low';
+    crownInst.castShadow = false;
     crownInst.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
@@ -533,25 +500,21 @@ export class TreesSystem {
   private buildOrchardTrees(list: [number, number, number][], terrain: TerrainSystem): void {
     if (list.length === 0) return;
 
-    const trunkGeom = new THREE.CylinderGeometry(0.1, 0.19, 1.85, 7);
+    const trunkGeom = new THREE.CylinderGeometry(0.1, 0.19, 1.85, 6);
     trunkGeom.translate(0, 0.92, 0);
 
-    // 10 dense wide-spreading orchard leaf cards
+    // 6 wide-spreading flat orchard leaf cards = 12 tris/tree (down from 80!)
     const cardParts: THREE.BufferGeometry[] = [];
     const specs = [
-      { x: 0, y: 2.65, z: 0, rx: 0.25, ry: 0.0, s: 2.55 },
-      { x: 0, y: 2.68, z: 0, rx: -0.22, ry: 1.57, s: 2.5 },
-      { x: 0.72, y: 2.45, z: 0.48, rx: 0.4, ry: 0.7, s: 2.1 },
-      { x: -0.7, y: 2.45, z: -0.42, rx: -0.38, ry: 2.35, s: 2.1 },
-      { x: 0.65, y: 2.5, z: -0.52, rx: 0.35, ry: -0.8, s: 2.05 },
-      { x: -0.68, y: 2.48, z: 0.5, rx: -0.35, ry: -2.2, s: 2.05 },
-      { x: 0.3, y: 3.15, z: 0.15, rx: -0.95, ry: 0.5, s: 2.15 },
-      { x: -0.3, y: 3.18, z: -0.15, rx: -0.95, ry: 2.6, s: 2.15 },
-      { x: 0.0, y: 2.35, z: 0.85, rx: 0.62, ry: 0.0, s: 1.9 },
-      { x: 0.0, y: 2.38, z: -0.85, rx: -0.62, ry: 3.14, s: 1.9 },
+      { x: 0, y: 2.65, z: 0, rx: 0.24, ry: 0.0, s: 2.95 },
+      { x: 0, y: 2.68, z: 0, rx: -0.22, ry: 1.57, s: 2.9 },
+      { x: 0.68, y: 2.48, z: 0.45, rx: 0.38, ry: 0.72, s: 2.45 },
+      { x: -0.66, y: 2.48, z: -0.42, rx: -0.36, ry: 2.35, s: 2.45 },
+      { x: 0.12, y: 3.18, z: 0.08, rx: -0.95, ry: 0.5, s: 2.55 },
+      { x: 0.0, y: 2.38, z: -0.78, rx: -0.58, ry: 3.14, s: 2.25 },
     ];
     for (const sp of specs) {
-      const c = makeCurvedLeafCard(sp.s, sp.s * 0.88, 0.26);
+      const c = makeFlatLeafCard(sp.s, sp.s * 0.88);
       c.rotateX(sp.rx);
       c.rotateY(sp.ry);
       c.translate(sp.x, sp.y, sp.z);
@@ -571,12 +534,12 @@ export class TreesSystem {
       side: THREE.DoubleSide,
       roughness: 0.82,
     });
-    this.applyWindSway(crownMat, 0.038, 'orchard-cards');
+    this.applyWindSway(crownMat, 0.038, 'orchard-cards-opt');
 
     const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, list.length);
     const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, list.length);
-    trunkInst.castShadow = true;
-    crownInst.castShadow = true;
+    trunkInst.castShadow = this.profile.tier !== 'low';
+    crownInst.castShadow = false;
     crownInst.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
@@ -605,15 +568,18 @@ export class TreesSystem {
     this.group.add(trunkInst, crownInst);
   }
 
-  private buildShrubsAndBushes(data: MarkowaData, terrain: TerrainSystem): void {
-    // 6 intersecting curved shrub cards instead of smooth spheres
+  private buildShrubsAndBushes(
+    sourceTrees: [number, number, number, number][],
+    terrain: TerrainSystem
+  ): void {
+    // 3 crossed flat shrub cards = 6 tris/bush (down from 48!) + GPU distance fade
     const cards: THREE.BufferGeometry[] = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 3; i++) {
       const ang = (i * Math.PI) / 3;
-      const c = makeCurvedLeafCard(1.48, 1.15, 0.22);
-      c.rotateX(i % 2 === 0 ? 0.26 : -0.22);
+      const c = makeFlatLeafCard(1.68, 1.28);
+      c.rotateX(i % 2 === 0 ? 0.2 : -0.18);
       c.rotateY(ang);
-      c.translate(Math.sin(ang) * 0.18, 0.52 + (i % 3) * 0.05, Math.cos(ang) * 0.18);
+      c.translate(0, 0.56, 0);
       cards.push(c);
     }
     const bushGeom = mergeGeometries(cards, false)!;
@@ -626,11 +592,11 @@ export class TreesSystem {
       side: THREE.DoubleSide,
       roughness: 0.88,
     });
-    this.applyWindSway(bushMat, 0.028, 'shrub-cards');
+    this.applyWindSway(bushMat, 0.028, 'shrub-cards-opt', 260);
 
     const spots: [number, number, number][] = [];
-    for (let i = 0; i < data.trees.length && spots.length < 2200; i += 3) {
-      const [tx, tz] = data.trees[i];
+    for (let i = 0; i < sourceTrees.length && spots.length < this.profile.maxShrubs; i += 3) {
+      const [tx, tz] = sourceTrees[i];
       if (Math.hypot(tx, tz) > 1800) continue;
       const ang = (i * 1.97) % (Math.PI * 2);
       const rad = 2.6 + (i % 7) * 0.45;
@@ -643,7 +609,7 @@ export class TreesSystem {
     if (spots.length === 0) return;
 
     const bushInst = new THREE.InstancedMesh(bushGeom, bushMat, spots.length);
-    bushInst.castShadow = true;
+    bushInst.castShadow = false;
     bushInst.receiveShadow = true;
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
@@ -663,8 +629,11 @@ export class TreesSystem {
     this.group.add(bushInst);
   }
 
-  private buildMeadowGrass(data: MarkowaData, terrain: TerrainSystem): void {
-    // 3-plane star grass & wildflower tufts (0, 60, 120 deg) for full density from every angle
+  private buildMeadowGrass(
+    data: MarkowaData,
+    sourceTrees: [number, number, number, number][],
+    terrain: TerrainSystem
+  ): void {
     const blades: THREE.BufferGeometry[] = [];
     for (const ang of [0, Math.PI / 3, (2 * Math.PI) / 3]) {
       const b = new THREE.PlaneGeometry(0.76, 0.58);
@@ -732,7 +701,7 @@ export class TreesSystem {
                vec3 instOrigin = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
                gDist = length(instOrigin.xz - cameraPosition.xz);
              #endif
-             float gFade = 1.0 - smoothstep(70.0, 105.0, gDist);
+             float gFade = 1.0 - smoothstep(52.0, 82.0, gDist);
              transformed *= gFade;
              float tip = max(0.0, transformed.y);
              transformed.x += sin(uWindTime * 2.1 + gPhase) * tip * 0.22;`
@@ -741,10 +710,9 @@ export class TreesSystem {
       return mat;
     };
 
-    const grassMat = makeGrassMat(makeTuftTex(false), 'meadow-grass-cull');
-    const flowerMat = makeGrassMat(makeTuftTex(true), 'meadow-flower-cull');
+    const grassMat = makeGrassMat(makeTuftTex(false), 'meadow-grass-cull-opt');
+    const flowerMat = makeGrassMat(makeTuftTex(true), 'meadow-flower-cull-opt');
 
-    // Simple 2D road-avoidance spatial grid (keeps asphalt & 2m sidewalks clean)
     const ROAD_CELL = 24;
     const roadGrid = new Map<string, [number, number][]>();
     for (const r of data.roads) {
@@ -782,21 +750,24 @@ export class TreesSystem {
       return false;
     };
 
+    const maxTotal = this.profile.maxGrass;
+    const maxFlowers = Math.floor(maxTotal * 0.22);
+    const maxGrass = maxTotal - maxFlowers;
     const grassSpots: [number, number, number][] = [];
     const flowerSpots: [number, number, number][] = [];
 
     const pushSpot = (gx: number, gz: number, sc: number, seed: number) => {
       if (!terrain.isInsideMarkowa(gx, gz) || isNearRoad(gx, gz, 7.2)) return;
-      if (seed % 5 === 0 && flowerSpots.length < 3600) {
+      if (seed % 5 === 0 && flowerSpots.length < maxFlowers) {
         flowerSpots.push([gx, gz, sc]);
-      } else if (grassSpots.length < 12600) {
+      } else if (grassSpots.length < maxGrass) {
         grassSpots.push([gx, gz, sc]);
       }
     };
 
-    // 1. Dense tufts near trees
-    for (let i = 0; i < data.trees.length && grassSpots.length + flowerSpots.length < 9500; i++) {
-      const [tx, tz] = data.trees[i];
+    const treeCap = Math.floor(maxTotal * 0.6);
+    for (let i = 0; i < sourceTrees.length && grassSpots.length + flowerSpots.length < treeCap; i++) {
+      const [tx, tz] = sourceTrees[i];
       if (Math.hypot(tx, tz) > 1800) continue;
       for (let k = 0; k < 3; k++) {
         const ang = (i * 2.3 + k * 2.1) % (Math.PI * 2);
@@ -810,10 +781,10 @@ export class TreesSystem {
       }
     }
 
-    // 2. Lush grassy verges along main & local roads outside sidewalks
+    const roadCap = Math.floor(maxTotal * 0.9);
     for (const r of data.roads) {
       if (r.k !== 'main' && r.k !== 'local') continue;
-      for (let i = 1; i < r.p.length && grassSpots.length + flowerSpots.length < 14800; i++) {
+      for (let i = 1; i < r.p.length && grassSpots.length + flowerSpots.length < roadCap; i++) {
         const [ax, az] = r.p[i - 1];
         const [bx, bz] = r.p[i];
         const segLen = Math.hypot(bx - ax, bz - az);
@@ -834,8 +805,7 @@ export class TreesSystem {
       }
     }
 
-    // 3. Garden patches near buildings
-    for (let i = 0; i < data.buildings.length && grassSpots.length + flowerSpots.length < 16200; i++) {
+    for (let i = 0; i < data.buildings.length && grassSpots.length + flowerSpots.length < maxTotal; i++) {
       const b = data.buildings[i];
       if (b.p.length < 3) continue;
       const cx = b.p.reduce((acc, p) => acc + p[0], 0) / b.p.length;

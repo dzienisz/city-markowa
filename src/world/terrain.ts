@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { QualityProfile } from '../config/quality';
 import { MarkowaData } from '../types';
 import { loadGrassPBRMaps } from './textures';
 
@@ -53,14 +54,17 @@ export class TerrainSystem {
   private readonly demHeights: Float32Array | null = null;
   private readonly demCols: number;
   private readonly demRows: number;
+  private readonly profile: QualityProfile;
   private terrainMat: THREE.MeshStandardMaterial | null = null;
 
   constructor(
     data: MarkowaData,
     maxAnisotropy: number,
+    profile: QualityProfile,
     demBuffer?: ArrayBuffer | null
   ) {
     this.data = data;
+    this.profile = profile;
     this.minX = data.elevation.minX;
     this.maxX = data.elevation.maxX;
     this.minZ = data.elevation.minZ;
@@ -221,7 +225,7 @@ export class TerrainSystem {
   }
 
   private buildTerrainTexture(maxAnisotropy: number): THREE.CanvasTexture {
-    const size = 4096;
+    const size = this.profile.terrainTexSize;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
@@ -311,7 +315,7 @@ export class TerrainSystem {
   private buildTerrainMesh(maxAnisotropy: number): void {
     const width = this.maxX - this.minX;
     const depth = this.maxZ - this.minZ;
-    const segs = 300;
+    const segs = this.profile.terrainSegs;
 
     const geom = new THREE.PlaneGeometry(width, depth, segs, segs);
     geom.rotateX(-Math.PI / 2);
