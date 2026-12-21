@@ -40,6 +40,26 @@ function distSqPointToSegment(
   return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
 }
 
+export interface WalkablePad {
+  cx: number;
+  cz: number;
+  halfW: number;
+  halfD: number;
+  topY: number;
+  rampMargin?: number; // default 2.2m smooth ramp transition to surrounding terrain
+}
+
+export interface WalkableRamp {
+  startX: number;
+  startZ: number;
+  dirX: number;
+  dirZ: number;
+  halfW: number;
+  run: number;
+  topY: number;
+  bottomY: number;
+}
+
 export class TerrainSystem {
   public readonly group = new THREE.Group();
   private readonly data: MarkowaData;
@@ -58,6 +78,8 @@ export class TerrainSystem {
   private meshHeights: Float32Array | null = null;
   private meshSegs = 0;
   private surfaceLiftFn: ((x: number, z: number) => number) | null = null;
+  private walkablePads: WalkablePad[] = [];
+  private walkableRamps: WalkableRamp[] = [];
   private terrainMat: THREE.MeshStandardMaterial | null = null;
 
   constructor(
@@ -106,8 +128,46 @@ export class TerrainSystem {
     this.surfaceLiftFn = fn;
   }
 
+  public registerWalkablePad(pad: WalkablePad): void {
+    this.walkablePads.push(pad);
+  }
+
+  public registerWalkableRamp(ramp: WalkableRamp): void {
+    this.walkableRamps.push(ramp);
+  }
+
   public getWalkableHeightAt(x: number, z: number): number {
-    return this.getHeightAt(x, z) + (this.surfaceLiftFn ? this.surfaceLiftFn(x, z) : 0);
+    let y = this.getHeightAt(x, z) + (this.surfaceLiftFn ? this.surfaceLiftFn(x, z) : 0);
+    for (let i = 0; i < this.walkablePads.length; i++) {
+      const pad = this.walkablePads[i];
+      const margin = pad.rampMargin ?? 2.2;
+      const dx = Math.max(0, Math.abs(x - pad.cx) - pad.halfW);
+      const dz = Math.max(0, Math.abs(z - pad.cz) - pad.halfD);
+      if (dx === 0 && dz === 0) {
+        if (pad.topY > y) y = pad.topY;
+      } else if (dx < margin && dz < margin) {
+        const dist = Math.hypot(dx, dz);
+        if (dist < margin) {
+          const t = 1 - dist / margin;
+          const s = t * t * (3 - 2 * t);
+          const ramped = y + (pad.topY - y) * s;
+          if (ramped > y) y = ramped;
+        }
+      }
+    }
+    for (let i = 0; i < this.walkableRamps.length; i++) {
+      const r = this.walkableRamps[i];
+      const relX = x - r.startX;
+      const relZ = z - r.startZ;
+      const along = relX * r.dirX + relZ * r.dirZ;
+      if (along < -0.45 || along > r.run + 0.45) continue;
+      const side = Math.abs(relX * -r.dirZ + relZ * r.dirX);
+      if (side > r.halfW) continue;
+      const t = THREE.MathUtils.clamp(along / r.run, 0, 1);
+      const rh = r.topY + (r.bottomY - r.topY) * t;
+      if (rh > y) y = rh;
+    }
+    return y;
   }
 
   public getHeightAt(x: number, z: number): number {

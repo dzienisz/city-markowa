@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import { MarkowaData, PlaceData } from '../types';
 import { CollisionGrid } from './buildings';
 import { TerrainSystem } from './terrain';
-import { createBrickPBR, createRoofTilePBR, createStuccoPBR } from './textures';
+import {
+  buildEntranceSteps,
+  createPlinthMesh,
+  sampleFootprint,
+} from './terrainFit';
+import { createBrickPBR, createRoofTilePBR, createStoneWallPBR, createStuccoPBR } from './textures';
 
 function makeFacadeSign(
   title: string,
@@ -101,91 +106,63 @@ export class PlacesSystem {
   private readonly glowMats: THREE.MeshStandardMaterial[] = [];
   private readonly signMats: THREE.MeshStandardMaterial[] = [];
   private readonly pharmacyCrossMats: THREE.MeshStandardMaterial[] = [];
+  private readonly stonePlinthMat: THREE.MeshStandardMaterial;
+  private readonly concreteCurbMat: THREE.MeshStandardMaterial;
 
   constructor(data: MarkowaData, terrain: TerrainSystem, collision: CollisionGrid) {
-    const places = data.places || [];
-    const foundationMat = new THREE.MeshStandardMaterial({
-      color: 0x6f6e68,
-      roughness: 0.94,
+    const stonePbr = createStoneWallPBR();
+    this.stonePlinthMat = new THREE.MeshStandardMaterial({
+      map: stonePbr.map,
+      bumpMap: stonePbr.bumpMap || null,
+      bumpScale: 0.1,
+      color: 0x8c8b85,
+      roughness: 0.9,
     });
+    this.concreteCurbMat = new THREE.MeshStandardMaterial({
+      color: 0x6b7076,
+      roughness: 0.92,
+    });
+
+    const places = data.places || [];
     for (const p of places) {
-      const y = terrain.getHeightAt(p.x, p.z);
-      const before = this.group.children.length;
       switch (p.style) {
         case 'school-main':
-          this.buildMainSchool(p, y, collision);
+          this.buildMainSchool(p, terrain, collision);
           break;
         case 'school-branch':
-          this.buildBranchSchool(p, y, collision);
+          this.buildBranchSchool(p, terrain, collision);
           break;
         case 'bakery':
-          this.buildBakery(p, y, collision);
+          this.buildBakery(p, terrain, collision);
           break;
         case 'supermarket-yellow':
-          this.buildBiedronka(p, y, collision);
+          this.buildBiedronka(p, terrain, collision);
           break;
         case 'supermarket-green':
-          this.buildDelikatesyCentrum(p, y, collision);
+          this.buildDelikatesyCentrum(p, terrain, collision);
           break;
         case 'retail-strip':
-          this.buildRetailStrip(p, y, collision);
+          this.buildRetailStrip(p, terrain, collision);
           break;
         case 'shop-gs':
         case 'shop-local':
-          this.buildLocalShop(p, y, collision);
+          this.buildLocalShop(p, terrain, collision);
           break;
         case 'post':
-          this.buildPostOffice(p, y);
+          this.buildPostOffice(p, terrain);
           break;
         case 'pharmacy':
-          this.buildPharmacy(p, y, collision);
+          this.buildPharmacy(p, terrain, collision);
           break;
         case 'bank':
-          this.buildBank(p, y, collision);
+          this.buildBank(p, terrain, collision);
           break;
         case 'fuel':
-          this.buildFuelStation(p, y, collision);
+          this.buildFuelStation(p, terrain, collision);
           break;
         case 'fire':
-          this.buildFireStation(p, y, collision);
+          this.buildFireStation(p, terrain, collision);
           break;
-      }
-      // Deep buried foundation skirt under every place building so downhill corners never float on slopes
-      if (this.group.children.length > before) {
-        const pg = this.group.children[this.group.children.length - 1];
-        pg.updateMatrixWorld(true);
-        const box = new THREE.Box3();
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        const skirts: THREE.Mesh[] = [];
-        for (const child of pg.children) {
-          if (!(child instanceof THREE.Mesh)) continue;
-          box.setFromObject(child);
-          box.getSize(size);
-          box.getCenter(center);
-          // Only ground-touching building slabs/bodies (exclude thin poles, signs, trees)
-          const minDim = Math.min(size.x, size.z);
-          if (box.min.y <= y + 0.45 && minDim >= 2.2 && Math.max(size.x, size.z) <= 55 && box.max.y - box.min.y >= 0.3) {
-            const cMinY = Math.min(
-              terrain.getHeightAt(box.min.x, box.min.z),
-              terrain.getHeightAt(box.max.x, box.min.z),
-              terrain.getHeightAt(box.min.x, box.max.z),
-              terrain.getHeightAt(box.max.x, box.max.z),
-              y
-            );
-            const drop = Math.max(0, y - cMinY);
-            const skirtH = Math.max(2.4, drop + 1.8);
-            const topWorldY = Math.min(y + 0.14, box.min.y + 0.12);
-            const skirt = new THREE.Mesh(
-              new THREE.BoxGeometry(Math.max(1.0, size.x - 0.12), skirtH, Math.max(1.0, size.z - 0.12)),
-              foundationMat
-            );
-            skirt.position.set(center.x, topWorldY - skirtH * 0.5, center.z);
-            skirt.receiveShadow = true;
-            skirts.push(skirt);
-          }
-        }
-        skirts.forEach((s) => this.group.add(s));
       }
     }
 
@@ -378,9 +355,16 @@ export class PlacesSystem {
     parent.add(hg);
   }
 
-  private buildPlayground(parent: THREE.Group, px: number, py: number, pz: number): void {
+  private buildPlayground(
+    parent: THREE.Group,
+    baseWorldX: number,
+    baseWorldZ: number,
+    px: number,
+    pz: number,
+    terrain: TerrainSystem
+  ): void {
     const pg = new THREE.Group();
-    pg.position.set(px, py, pz);
+    pg.position.set(px, 0, pz);
 
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7c4f2b, roughness: 0.85 });
     const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.5 });
@@ -388,45 +372,56 @@ export class PlacesSystem {
     const sandMat = new THREE.MeshStandardMaterial({ color: 0xe6d29e, roughness: 0.95 });
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6 });
 
-    // Wooden swing set (huśtawka)
+    // Wooden swing set (huśtawka) snapped to terrain
+    const swingY = terrain.getHeightAt(baseWorldX + px - 2.2, baseWorldZ + pz);
+    const swing = new THREE.Group();
+    swing.position.set(-2.2, swingY, 0);
     const swingFrameTop = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 3.4, 8), woodMat);
     swingFrameTop.rotation.z = Math.PI / 2;
-    swingFrameTop.position.set(-2.2, 2.35, 0);
-    for (const sx of [-3.7, -0.7]) {
+    swingFrameTop.position.set(0, 2.35, 0);
+    for (const sx of [-1.5, 1.5]) {
       for (const sz of [-0.65, 0.65]) {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.6, 6), woodMat);
-        leg.position.set(sx, 1.2, sz * 0.5);
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 3.15, 6), woodMat);
+        leg.position.set(sx, 0.95, sz * 0.5);
         leg.rotation.x = sz > 0 ? 0.25 : -0.25;
-        pg.add(leg);
+        swing.add(leg);
       }
     }
-    for (const seatX of [-2.8, -1.6]) {
+    for (const seatX of [-0.6, 0.6]) {
       const ropeL = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.6, 4), steelMat);
       ropeL.position.set(seatX - 0.22, 1.55, 0);
       const ropeR = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.6, 4), steelMat);
       ropeR.position.set(seatX + 0.22, 1.55, 0);
       const seat = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.07, 0.25), redMat);
       seat.position.set(seatX, 0.72, 0);
-      pg.add(ropeL, ropeR, seat);
+      swing.add(ropeL, ropeR, seat);
     }
-    pg.add(swingFrameTop);
+    swing.add(swingFrameTop);
+    pg.add(swing);
 
-    // Slide (zjeżdżalnia)
-    const tower = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.6, 1.1), woodMat);
-    tower.position.set(1.5, 0.8, 0);
+    // Slide (zjeżdżalnia) snapped to terrain
+    const slideY = terrain.getHeightAt(baseWorldX + px + 1.5, baseWorldZ + pz);
+    const slide = new THREE.Group();
+    slide.position.set(1.5, slideY, 0);
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.15, 1.1), woodMat);
+    tower.position.set(0, 0.525, 0);
     const roof = new THREE.Mesh(new THREE.ConeGeometry(0.95, 0.8, 4), redMat);
     roof.rotation.y = Math.PI / 4;
-    roof.position.set(1.5, 2.0, 0);
+    roof.position.set(0, 2.0, 0);
     const chute = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.1, 2.2), yellowMat);
     chute.rotation.x = 0.55;
-    chute.position.set(1.5, 0.9, 1.3);
-    pg.add(tower, roof, chute);
+    chute.position.set(0, 0.9, 1.3);
+    slide.add(tower, roof, chute);
+    pg.add(slide);
 
-    // Sandbox (piaskownica)
-    const sbBorder = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.28, 2.4), woodMat);
-    sbBorder.position.set(4.3, 0.14, 0.4);
-    const sand = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.3, 2.1), sandMat);
-    sand.position.set(4.3, 0.16, 0.4);
+    // Sandbox (piaskownica) snapped to terrain with buried border
+    const sbFp = sampleFootprint(terrain, baseWorldX + px + 4.3, baseWorldZ + pz + 0.4, 1.4, 1.2);
+    const sbTopY = sbFp.maxY + 0.28;
+    const sbH = Math.max(0.55, sbTopY - (sbFp.minY - 0.55));
+    const sbBorder = new THREE.Mesh(new THREE.BoxGeometry(2.8, sbH, 2.4), woodMat);
+    sbBorder.position.set(4.3, sbTopY - sbH * 0.5, 0.4);
+    const sand = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.18, 2.1), sandMat);
+    sand.position.set(4.3, sbTopY - 0.05, 0.4);
     pg.add(sbBorder, sand);
 
     parent.add(pg);
@@ -470,9 +465,9 @@ export class PlacesSystem {
     }
   }
 
-  private buildMainSchool(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildMainSchool(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.35, p.z);
+    g.position.set(p.x, 0, p.z);
 
     const wallPbr = createStuccoPBR('#f3ead8', false);
     const roofPbr = createRoofTilePBR('#9e432e', 'tile');
@@ -495,7 +490,7 @@ export class PlacesSystem {
       roughness: 0.75,
       side: THREE.DoubleSide,
     });
-    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x5f6368, roughness: 0.85 });
+    const plinthMat = this.stonePlinthMat;
     const brickMat = new THREE.MeshStandardMaterial({
       map: brickPbr.map,
       bumpMap: brickPbr.bumpMap,
@@ -504,67 +499,105 @@ export class PlacesSystem {
     });
     const benchWood = new THREE.MeshStandardMaterial({ color: 0x784f2a, roughness: 0.85 });
 
-    // Paved school courtyard
+    // Zone 1: School building + paved courtyard terrace
+    const schoolFp = sampleFootprint(terrain, p.x + 2, p.z - 1, 18, 10);
+    const gymFp = sampleFootprint(terrain, p.x + 16.5, p.z + 2, 6.2, 8.0);
+    const schoolY = Math.max(schoolFp.maxY, gymFp.maxY) + 0.08;
+    const schoolBottomLocal = Math.min(schoolFp.minY, gymFp.minY) - schoolY - 1.2;
+
+    const schoolZone = new THREE.Group();
+    schoolZone.position.set(0, schoolY, 0);
+
+    const apronCurb = createPlinthMesh(36, 20, 0.0, schoolBottomLocal, this.concreteCurbMat);
+    apronCurb.position.x = 4;
+    apronCurb.position.z = -3;
     const apron = new THREE.Mesh(
-      new THREE.BoxGeometry(36, 0.16, 20),
+      new THREE.BoxGeometry(36, 0.08, 20),
       new THREE.MeshStandardMaterial({ color: 0x7b8087, roughness: 0.9 })
     );
-    apron.position.set(4, 0.36, -3);
+    apron.position.set(4, 0.0, -3);
     apron.receiveShadow = true;
-    g.add(apron);
+    schoolZone.add(apronCurb, apron);
+    terrain.registerWalkablePad({
+      cx: p.x + 4,
+      cz: p.z - 3,
+      halfW: 18,
+      halfD: 10,
+      topY: schoolY,
+      rampMargin: 2.2,
+    });
+
+    const frontDropY = terrain.getHeightAt(p.x, p.z - 13.8);
+    if (schoolY - frontDropY > 0.25) {
+      buildEntranceSteps(
+        schoolZone,
+        0,
+        -13.0,
+        5.4,
+        0.0,
+        frontDropY - schoolY,
+        0,
+        -1,
+        this.concreteCurbMat,
+        undefined,
+        { terrain, originX: p.x, originY: schoolY, originZ: p.z }
+      );
+    }
 
     // Main two-story classroom wing + stone plinth + stairwell tower + chimneys
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(24.4, 0.8, 11.4), plinthMat);
-    plinth.position.set(0, 0.65, 0);
+    const plinth = createPlinthMesh(24.4, 11.4, 0.65, schoolBottomLocal, plinthMat);
     const main = new THREE.Mesh(new THREE.BoxGeometry(24, 7.6, 11), wallMat);
-    main.position.set(0, 4.4, 0);
+    main.position.set(0, 4.0, 0);
     main.castShadow = true;
     main.receiveShadow = true;
     const roof = makeGableRoof(25.2, 12.2, 3.3, roofMat);
     roof.rotation.y = Math.PI / 2;
-    roof.position.set(0, 8.15, 0);
+    roof.position.set(0, 7.75, 0);
     const stairTower = new THREE.Mesh(
       new THREE.BoxGeometry(4.4, 8.4, 1.8),
       new THREE.MeshStandardMaterial({ color: 0x2c4257, roughness: 0.25, metalness: 0.4 })
     );
-    stairTower.position.set(-7.5, 4.6, -5.6);
+    stairTower.position.set(-7.5, 4.2, -5.6);
     const ch1 = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.5, 0.9), brickMat);
-    ch1.position.set(-4.5, 10.6, 1.2);
+    ch1.position.set(-4.5, 10.2, 1.2);
     const ch2 = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.5, 0.9), brickMat);
-    ch2.position.set(5.5, 10.6, -1.0);
-    g.add(plinth, main, roof, stairTower, ch1, ch2);
+    ch2.position.set(5.5, 10.2, -1.0);
+    schoolZone.add(plinth, main, roof, stairTower, ch1, ch2);
 
-    // Gymnasium wing
+    // Gymnasium wing with its own foundation reaching deepest corner
+    const gymPlinth = createPlinthMesh(12.2, 15.7, 0.35, schoolBottomLocal, plinthMat);
+    gymPlinth.position.x = 16.5;
+    gymPlinth.position.z = 2;
     const gym = new THREE.Mesh(new THREE.BoxGeometry(12, 6.6, 15.5), wallMat);
-    gym.position.set(16.5, 3.6, 2);
+    gym.position.set(16.5, 3.2, 2);
     gym.castShadow = true;
     const gymRoof = makeGableRoof(16.6, 13.0, 2.3, roofMat);
-    gymRoof.position.set(16.5, 6.85, 2);
-    g.add(gym, gymRoof);
+    gymRoof.position.set(16.5, 6.45, 2);
+    schoolZone.add(gymPlinth, gym, gymRoof);
 
     // Entrance portico canopy with steps & pillars + bike rack
     const canopy = new THREE.Mesh(
       new THREE.BoxGeometry(6.8, 0.32, 2.8),
       new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.5 })
     );
-    canopy.position.set(0, 3.9, -6.6);
+    canopy.position.set(0, 3.5, -6.6);
     for (const px of [-3.0, 3.0]) {
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 3.6, 8), plinthMat);
-      col.position.set(px, 2.1, -7.6);
-      g.add(col);
+      col.position.set(px, 1.7, -7.6);
+      schoolZone.add(col);
     }
-    g.add(canopy);
+    schoolZone.add(canopy);
 
     // Bike rack (stojak na rowery)
     const rackBar = new THREE.Mesh(
       new THREE.BoxGeometry(3.2, 0.55, 0.6),
       new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.65 })
     );
-    rackBar.position.set(6.5, 0.68, -6.8);
-    g.add(rackBar);
+    rackBar.position.set(6.5, 0.28, -6.8);
+    schoolZone.add(rackBar);
 
     this.addSignBoard(
-      g,
+      schoolZone,
       'SZKOŁA PODSTAWOWA',
       'im. Bł. Rodziny Ulmów • Markowa 1351',
       '#1e3a5f',
@@ -573,32 +606,55 @@ export class PlacesSystem {
       6.8,
       1.35,
       0,
-      5.8,
+      5.4,
       -5.65,
       Math.PI
     );
 
-    this.buildPolishFlag(g, -10.5, 0.35, -7.8);
+    this.buildPolishFlag(schoolZone, -10.5, 0.0, -7.8);
+    g.add(schoolZone);
 
-    // === FULL POLISH „ORLIK” SPORTS COMPLEX (Football Pitch + Basketball Court + Locker Pavilion) ===
+    // Zone 2: === FULL POLISH „ORLIK” FOOTBALL PITCH (independent terrace!) ===
     const pitchCX = -13;
     const pitchCZ = 17;
     const pitchW = 26;
     const pitchD = 16;
+    const pitchFp = sampleFootprint(terrain, p.x + pitchCX, p.z + pitchCZ, pitchW * 0.5 + 0.4, pitchD * 0.5 + 0.4);
+    const pitchY = pitchFp.maxY + 0.08;
+    const orlikZone = new THREE.Group();
+    orlikZone.position.set(0, pitchY, 0);
 
+    const turfBase = createPlinthMesh(pitchW + 0.6, pitchD + 0.6, 0.0, pitchFp.minY - pitchY - 1.2, this.concreteCurbMat);
+    turfBase.position.x = pitchCX;
+    turfBase.position.z = pitchCZ;
     const turf = new THREE.Mesh(
-      new THREE.BoxGeometry(pitchW, 0.18, pitchD),
+      new THREE.BoxGeometry(pitchW, 0.08, pitchD),
       new THREE.MeshStandardMaterial({ map: this.makeFootballTurfTexture(), roughness: 0.85 })
     );
-    turf.position.set(pitchCX, 0.42, pitchCZ);
+    turf.position.set(pitchCX, 0.02, pitchCZ);
     turf.receiveShadow = true;
-    g.add(turf);
+    orlikZone.add(turfBase, turf);
 
-    this.buildSoccerGoal(g, pitchCX - pitchW * 0.5 + 1.1, 0.51, pitchCZ, -Math.PI / 2, 1.0);
-    this.buildSoccerGoal(g, pitchCX + pitchW * 0.5 - 1.1, 0.51, pitchCZ, Math.PI / 2, 1.0);
-    this.buildOrlikFence(g, pitchCX, 0.45, pitchCZ, pitchW + 0.8, pitchD + 0.8, 3.6);
+    terrain.registerWalkablePad({
+      cx: p.x + pitchCX,
+      cz: p.z + pitchCZ,
+      halfW: pitchW * 0.5 + 0.2,
+      halfD: pitchD * 0.5 + 0.2,
+      topY: pitchY,
+      rampMargin: 2.0,
+    });
 
-    // 4 Stadium Floodlight Masts with glowing LED fixtures
+    this.buildSoccerGoal(orlikZone, pitchCX - pitchW * 0.5 + 1.1, 0.06, pitchCZ, -Math.PI / 2, 1.0);
+    this.buildSoccerGoal(orlikZone, pitchCX + pitchW * 0.5 - 1.1, 0.06, pitchCZ, Math.PI / 2, 1.0);
+    this.buildOrlikFence(orlikZone, pitchCX, 0.02, pitchCZ, pitchW + 0.8, pitchD + 0.8, 3.6);
+
+    // Covered players' bench
+    const teamBench = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.55, 0.7), benchWood);
+    teamBench.position.set(pitchCX, 0.28, pitchCZ - pitchD * 0.5 - 1.2);
+    orlikZone.add(teamBench);
+    g.add(orlikZone);
+
+    // 4 Stadium Floodlight Masts snapped individually to terrain
     const floodMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       emissive: 0xfff3c4,
@@ -608,49 +664,67 @@ export class PlacesSystem {
     const mastMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.65 });
     for (const mx of [pitchCX - pitchW * 0.5 - 0.8, pitchCX + pitchW * 0.5 + 0.8]) {
       for (const mz of [pitchCZ - pitchD * 0.5 - 0.6, pitchCZ + pitchD * 0.5 + 0.6]) {
-        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 9.2, 7), mastMat);
-        mast.position.set(mx, 4.9, mz);
+        const my = terrain.getHeightAt(p.x + mx, p.z + mz);
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 10.0, 7), mastMat);
+        mast.position.set(mx, my + 4.2, mz);
         mast.castShadow = true;
         const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.45, 0.35), floodMat);
-        lamp.position.set(mx, 9.4, mz);
+        lamp.position.set(mx, my + 9.2, mz);
         g.add(mast, lamp);
       }
     }
 
-    // Covered players' bench
-    const teamBench = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.55, 0.7), benchWood);
-    teamBench.position.set(pitchCX, 0.7, pitchCZ - pitchD * 0.5 - 1.2);
-    g.add(teamBench);
-
-    // Red Tartan Basketball / Volleyball Court beside Orlik turf
+    // Zone 3: Red Tartan Basketball / Volleyball Court (independent terrace!)
     const courtCX = 10.5;
     const courtCZ = 19;
     const courtW = 16;
     const courtD = 12;
+    const courtFp = sampleFootprint(terrain, p.x + courtCX, p.z + courtCZ, courtW * 0.5 + 0.3, courtD * 0.5 + 0.3);
+    const courtY = courtFp.maxY + 0.08;
+    const courtZone = new THREE.Group();
+    courtZone.position.set(0, courtY, 0);
+
+    const courtBase = createPlinthMesh(courtW + 0.4, courtD + 0.4, 0.0, courtFp.minY - courtY - 1.2, this.concreteCurbMat);
+    courtBase.position.x = courtCX;
+    courtBase.position.z = courtCZ;
     const tartan = new THREE.Mesh(
-      new THREE.BoxGeometry(courtW, 0.18, courtD),
+      new THREE.BoxGeometry(courtW, 0.08, courtD),
       new THREE.MeshStandardMaterial({ map: this.makeTartanCourtTexture(), roughness: 0.75 })
     );
-    tartan.position.set(courtCX, 0.42, courtCZ);
+    tartan.position.set(courtCX, 0.02, courtCZ);
     tartan.receiveShadow = true;
-    g.add(tartan);
-    this.buildBasketballHoop(g, courtCX - courtW * 0.5 + 1.0, 0.5, courtCZ, Math.PI / 2);
-    this.buildBasketballHoop(g, courtCX + courtW * 0.5 - 1.0, 0.5, courtCZ, -Math.PI / 2);
-    this.buildOrlikFence(g, courtCX, 0.45, courtCZ, courtW + 0.6, courtD + 0.6, 2.8);
+    courtZone.add(courtBase, tartan);
+    terrain.registerWalkablePad({
+      cx: p.x + courtCX,
+      cz: p.z + courtCZ,
+      halfW: courtW * 0.5 + 0.1,
+      halfD: courtD * 0.5 + 0.1,
+      topY: courtY,
+      rampMargin: 2.0,
+    });
+    this.buildBasketballHoop(courtZone, courtCX - courtW * 0.5 + 1.0, 0.06, courtCZ, Math.PI / 2);
+    this.buildBasketballHoop(courtZone, courtCX + courtW * 0.5 - 1.0, 0.06, courtCZ, -Math.PI / 2);
+    this.buildOrlikFence(courtZone, courtCX, 0.02, courtCZ, courtW + 0.6, courtD + 0.6, 2.8);
+    g.add(courtZone);
 
-    // Orlik Locker Pavilion (Szatnia Orlika)
+    // Zone 4: Orlik Locker Pavilion (Szatnia Orlika)
+    const pavFp = sampleFootprint(terrain, p.x + 1.5, p.z + 27.5, 3.8, 2.3);
+    const pavY = pavFp.maxY + 0.08;
+    const pavZone = new THREE.Group();
+    pavZone.position.set(1.5, pavY, 27.5);
+    const pavPlinth = createPlinthMesh(7.4, 4.4, 0.0, pavFp.minY - pavY - 1.2, plinthMat);
     const pavilion = new THREE.Mesh(
       new THREE.BoxGeometry(7.2, 3.1, 4.2),
       new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.78 })
     );
-    pavilion.position.set(1.5, 1.9, 27.5);
+    pavilion.position.set(0, 1.55, 0);
     pavilion.castShadow = true;
     const pavRoof = makeGableRoof(7.8, 4.8, 1.2, roofMat);
     pavRoof.rotation.y = Math.PI / 2;
-    pavRoof.position.set(1.5, 3.45, 27.5);
-    g.add(pavilion, pavRoof);
+    pavRoof.position.set(0, 3.1, 0);
+    pavZone.add(pavPlinth, pavilion, pavRoof);
     this.addSignBoard(
-      g,
+      pavZone,
       'ORLIK MARKOWA',
       'Boisko Sportowe • Piłka nożna / Koszykówka',
       '#14532d',
@@ -658,13 +732,15 @@ export class PlacesSystem {
       '#4ade80',
       5.2,
       0.95,
-      1.5,
-      2.8,
-      25.32,
+      0,
+      2.45,
+      -2.18,
       Math.PI
     );
+    g.add(pavZone);
 
-    // Zebra crosswalk in front of school
+    // Zebra crosswalk flush with the road in front of school
+    const zebraY = terrain.getWalkableHeightAt(p.x, p.z - 12.5) + 0.04;
     const zebra = new THREE.Mesh(
       new THREE.PlaneGeometry(7.0, 3.2),
       new THREE.MeshBasicMaterial({
@@ -676,7 +752,7 @@ export class PlacesSystem {
       })
     );
     zebra.rotation.x = -Math.PI / 2;
-    zebra.position.set(0, 0.72, -12.5);
+    zebra.position.set(0, zebraY, -12.5);
     g.add(zebra);
 
     this.group.add(g);
@@ -685,9 +761,9 @@ export class PlacesSystem {
     collision.addRect(p.x + 1.5, p.z + 27.5, 3.8, 2.3);
   }
 
-  private buildBranchSchool(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildBranchSchool(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.35, p.z);
+    g.position.set(p.x, 0, p.z);
 
     const wallPbr = createStuccoPBR('#ebd9c5', false);
     const roofPbr = createRoofTilePBR('#7c3426', 'tile');
@@ -710,7 +786,7 @@ export class PlacesSystem {
       roughness: 0.75,
       side: THREE.DoubleSide,
     });
-    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x5f6368, roughness: 0.85 });
+    const plinthMat = this.stonePlinthMat;
     const brickMat = new THREE.MeshStandardMaterial({
       map: brickPbr.map,
       bumpMap: brickPbr.bumpMap,
@@ -718,44 +794,77 @@ export class PlacesSystem {
       roughness: 0.82,
     });
 
-    // Schoolyard paved court
-    const yard = new THREE.Mesh(
-      new THREE.BoxGeometry(22, 0.15, 16),
-      new THREE.MeshStandardMaterial({ color: 0x7a8086, roughness: 0.9 })
-    );
-    yard.position.set(0, 0.35, 0);
-    yard.receiveShadow = true;
-    g.add(yard);
-
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(15.4, 0.7, 9.9), plinthMat);
-    plinth.position.set(0, 0.65, 0);
-    const body = new THREE.Mesh(new THREE.BoxGeometry(15, 6.6, 9.5), wallMat);
-    body.position.set(0, 3.85, 0);
-    body.castShadow = true;
-    body.receiveShadow = true;
-    const roof = makeGableRoof(16.2, 10.6, 2.9, roofMat);
-    roof.rotation.y = Math.PI / 2;
-    roof.position.set(0, 7.1, 0);
-    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.85, 2.2, 0.85), brickMat);
-    chimney.position.set(3.5, 9.2, 0.8);
-    g.add(plinth, body, roof, chimney);
-
-    const title = p.id === 'szkola-filialna-1' ? 'SZKOŁA FILIALNA NR 1' : 'SZKOŁA FILIALNA NR 2';
     const isFrontNegZ = p.spawnOffset[1] < 0;
     const faceZ = isFrontNegZ ? -4.85 : 4.85;
     const rotY = isFrontNegZ ? Math.PI : 0;
     const backDir = isFrontNegZ ? 1 : -1;
+
+    // Zone 1: School building + paved yard retaining terrace
+    const yardFp = sampleFootprint(terrain, p.x, p.z, 11, 8);
+    const yardY = yardFp.maxY + 0.08;
+    const yardBottomLocal = yardFp.minY - yardY - 1.3;
+    const schoolZone = new THREE.Group();
+    schoolZone.position.set(0, yardY, 0);
+
+    const yardCurb = createPlinthMesh(22, 16, 0.0, yardBottomLocal, this.concreteCurbMat);
+    const yard = new THREE.Mesh(
+      new THREE.BoxGeometry(22, 0.08, 16),
+      new THREE.MeshStandardMaterial({ color: 0x7a8086, roughness: 0.9 })
+    );
+    yard.position.set(0, 0.0, 0);
+    yard.receiveShadow = true;
+    schoolZone.add(yardCurb, yard);
+    terrain.registerWalkablePad({
+      cx: p.x,
+      cz: p.z,
+      halfW: 11,
+      halfD: 8,
+      topY: yardY,
+      rampMargin: 2.2,
+    });
+
+    const frontEdgeZ = faceZ > 0 ? 8 : -8;
+    const frontGroundY = terrain.getHeightAt(p.x, p.z + (faceZ > 0 ? 9.5 : -9.5));
+    if (yardY - frontGroundY > 0.25) {
+      buildEntranceSteps(
+        schoolZone,
+        0,
+        frontEdgeZ,
+        4.6,
+        0.0,
+        frontGroundY - yardY,
+        0,
+        faceZ > 0 ? 1 : -1,
+        this.concreteCurbMat,
+        this.concreteCurbMat,
+        { terrain, originX: p.x, originY: yardY, originZ: p.z }
+      );
+    }
+
+    const plinth = createPlinthMesh(15.4, 9.9, 0.55, yardBottomLocal, plinthMat);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(15, 6.6, 9.5), wallMat);
+    body.position.set(0, 3.45, 0);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    const roof = makeGableRoof(16.2, 10.6, 2.9, roofMat);
+    roof.rotation.y = Math.PI / 2;
+    roof.position.set(0, 6.7, 0);
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.85, 2.2, 0.85), brickMat);
+    chimney.position.set(3.5, 8.8, 0.8);
+    schoolZone.add(plinth, body, roof, chimney);
+
+    const title = p.id === 'szkola-filialna-1' ? 'SZKOŁA FILIALNA NR 1' : 'SZKOŁA FILIALNA NR 2';
 
     // Entrance canopy & steps
     const canopy = new THREE.Mesh(
       new THREE.BoxGeometry(4.4, 0.25, 1.8),
       new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.5 })
     );
-    canopy.position.set(0, 3.3, faceZ * 1.15);
-    g.add(canopy);
+    canopy.position.set(0, 2.95, faceZ * 1.15);
+    schoolZone.add(canopy);
 
     this.addSignBoard(
-      g,
+      schoolZone,
       title,
       `${p.address} • ${p.hamlet}`,
       '#1e3a5f',
@@ -764,47 +873,67 @@ export class PlacesSystem {
       5.8,
       1.2,
       0,
-      5.0,
+      4.6,
       faceZ,
       rotY
     );
-    this.buildPolishFlag(g, -6.4, 0.35, faceZ * 1.3);
+    this.buildPolishFlag(schoolZone, -6.4, 0.0, faceZ * 1.3);
 
     // Bike rack
     const rack = new THREE.Mesh(
       new THREE.BoxGeometry(2.6, 0.5, 0.5),
       new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.65 })
     );
-    rack.position.set(5.2, 0.65, faceZ * 1.25);
-    g.add(rack);
+    rack.position.set(5.2, 0.25, faceZ * 1.25);
+    schoolZone.add(rack);
+    g.add(schoolZone);
 
-    // Fenced School Sports Pitch (Boisko Szkolne) + Goals + Basketball Hoop
+    // Zone 2: Fenced School Sports Pitch on its own level terrace
     const pitchX = -7;
     const pitchZ = backDir * 13.5;
     const pitchW = 16;
     const pitchD = 10;
+    const pitchFp = sampleFootprint(terrain, p.x + pitchX, p.z + pitchZ, pitchW * 0.5 + 0.3, pitchD * 0.5 + 0.3);
+    const pitchY = pitchFp.maxY + 0.08;
+    const pitchZone = new THREE.Group();
+    pitchZone.position.set(0, pitchY, 0);
+
+    const pitchBase = createPlinthMesh(pitchW + 0.4, pitchD + 0.4, 0.0, pitchFp.minY - pitchY - 1.3, this.concreteCurbMat);
+    pitchBase.position.x = pitchX;
+    pitchBase.position.z = pitchZ;
     const pitch = new THREE.Mesh(
-      new THREE.BoxGeometry(pitchW, 0.16, pitchD),
+      new THREE.BoxGeometry(pitchW, 0.08, pitchD),
       new THREE.MeshStandardMaterial({ map: this.makeFootballTurfTexture(), roughness: 0.85 })
     );
-    pitch.position.set(pitchX, 0.4, pitchZ);
+    pitch.position.set(pitchX, 0.02, pitchZ);
     pitch.receiveShadow = true;
-    g.add(pitch);
-    this.buildSoccerGoal(g, pitchX - pitchW * 0.5 + 0.9, 0.48, pitchZ, -Math.PI / 2, 0.78);
-    this.buildSoccerGoal(g, pitchX + pitchW * 0.5 - 0.9, 0.48, pitchZ, Math.PI / 2, 0.78);
-    this.buildBasketballHoop(g, pitchX, 0.48, pitchZ - pitchD * 0.5 + 0.6, 0);
-    this.buildOrlikFence(g, pitchX, 0.42, pitchZ, pitchW + 0.6, pitchD + 0.6, 2.6);
+    pitchZone.add(pitchBase, pitch);
+    terrain.registerWalkablePad({
+      cx: p.x + pitchX,
+      cz: p.z + pitchZ,
+      halfW: pitchW * 0.5 + 0.1,
+      halfD: pitchD * 0.5 + 0.1,
+      topY: pitchY,
+      rampMargin: 2.0,
+    });
+    this.buildSoccerGoal(pitchZone, pitchX - pitchW * 0.5 + 0.9, 0.06, pitchZ, -Math.PI / 2, 0.78);
+    this.buildSoccerGoal(pitchZone, pitchX + pitchW * 0.5 - 0.9, 0.06, pitchZ, Math.PI / 2, 0.78);
+    this.buildBasketballHoop(pitchZone, pitchX, 0.06, pitchZ - pitchD * 0.5 + 0.6, 0);
+    this.buildOrlikFence(pitchZone, pitchX, 0.02, pitchZ, pitchW + 0.6, pitchD + 0.6, 2.6);
+    g.add(pitchZone);
 
-    // Children's Playground (Plac zabaw: huśtawka, zjeżdżalnia, piaskownica)
-    this.buildPlayground(g, 7.5, 0.42, backDir * 12.5);
+    // Zone 3: Children's Playground (individual props snapped to terrain!)
+    this.buildPlayground(g, p.x, p.z, 7.5, backDir * 12.5, terrain);
 
     this.group.add(g);
     collision.addRect(p.x, p.z, 8.0, 5.2);
   }
 
-  private buildBakery(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildBakery(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
+    const fp = sampleFootprint(terrain, p.x, p.z, 5.9, 4.4);
+    const floorY = fp.maxY + 0.06;
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.3, p.z);
+    g.position.set(p.x, floorY, p.z);
 
     const wallPbr = createStuccoPBR('#f2e3c6', false);
     const roofPbr = createRoofTilePBR('#8f3b28', 'tile');
@@ -835,26 +964,32 @@ export class PlacesSystem {
       roughness: 0.82,
     });
 
+    const plinth = createPlinthMesh(11.7, 8.6, 0.0, fp.minY - floorY - 1.3, this.stonePlinthMat);
     const body = new THREE.Mesh(new THREE.BoxGeometry(11.5, 4.8, 8.4), wallMat);
-    body.position.set(0, 2.7, 0);
+    body.position.set(0, 2.4, 0);
     body.castShadow = true;
     body.receiveShadow = true;
     const roof = makeGableRoof(12.4, 9.4, 2.7, roofMat);
     roof.rotation.y = Math.PI / 2;
-    roof.position.set(0, 5.05, 0);
+    roof.position.set(0, 4.75, 0);
 
     // Tall brick bakehouse chimney
     const chimney = new THREE.Mesh(new THREE.BoxGeometry(1.1, 4.2, 1.1), brickMat);
-    chimney.position.set(3.2, 6.8, 1.5);
+    chimney.position.set(3.2, 6.5, 1.5);
     chimney.castShadow = true;
-    g.add(body, roof, chimney);
+    g.add(plinth, body, roof, chimney);
+
+    const frontY = terrain.getHeightAt(p.x, p.z - 5.2);
+    if (floorY - frontY > 0.24) {
+      buildEntranceSteps(g, 0, -4.25, 3.2, 0.0, frontY - floorY, 0, -1, this.stonePlinthMat);
+    }
 
     // Warm glowing framed bakery shop window & striped awning facing road (-Z)
     const shopFrame = new THREE.Mesh(
       new THREE.BoxGeometry(5.1, 2.45, 0.14),
       new THREE.MeshStandardMaterial({ color: 0x3f2918, roughness: 0.75 })
     );
-    shopFrame.position.set(0, 1.72, -4.2);
+    shopFrame.position.set(0, 1.42, -4.2);
     const shopWinMat = new THREE.MeshStandardMaterial({
       color: 0x1e3240,
       emissive: 0xffba52,
@@ -864,12 +999,12 @@ export class PlacesSystem {
     });
     this.glowMats.push(shopWinMat);
     const shopWin = new THREE.Mesh(new THREE.BoxGeometry(4.7, 2.05, 0.18), shopWinMat);
-    shopWin.position.set(0, 1.72, -4.22);
+    shopWin.position.set(0, 1.42, -4.22);
     const mullion = new THREE.Mesh(
       new THREE.BoxGeometry(0.1, 2.05, 0.2),
       new THREE.MeshStandardMaterial({ color: 0x3f2918, roughness: 0.75 })
     );
-    mullion.position.set(0, 1.72, -4.23);
+    mullion.position.set(0, 1.42, -4.23);
     g.add(shopFrame, shopWin, mullion);
 
     const awning = new THREE.Mesh(
@@ -880,7 +1015,7 @@ export class PlacesSystem {
       })
     );
     awning.rotation.x = 0.28;
-    awning.position.set(0, 3.1, -5.0);
+    awning.position.set(0, 2.8, -5.0);
     g.add(awning);
 
     this.addSignBoard(
@@ -893,33 +1028,46 @@ export class PlacesSystem {
       5.8,
       1.1,
       0,
-      4.25,
+      3.95,
       -4.3,
       Math.PI
     );
 
-    // Wooden bread crate props outside
+    // Wooden bread crate props outside snapped to terrain
     const crateMat = new THREE.MeshStandardMaterial({ color: 0x8b5e34, roughness: 0.9 });
+    const crateY = terrain.getHeightAt(p.x - 3.6, p.z - 4.7) - floorY;
     const crate = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.6, 0.7), crateMat);
-    crate.position.set(-3.6, 0.6, -4.7);
+    crate.position.set(-3.6, crateY + 0.3, -4.7);
     g.add(crate);
 
     this.group.add(g);
     collision.addRect(p.x, p.z, 6.2, 4.6);
   }
 
-  private buildBiedronka(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildBiedronka(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
+    const fp = sampleFootprint(terrain, p.x, p.z - 2, 12, 11);
+    const floorY = fp.maxY + 0.06;
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.3, p.z);
+    g.position.set(p.x, floorY, p.z);
 
-    // Paved parking apron
+    // Paved parking apron with retaining terrace
+    const lotBase = createPlinthMesh(24, 22, 0.0, fp.minY - floorY - 1.3, this.concreteCurbMat);
+    lotBase.position.z = -2;
     const lot = new THREE.Mesh(
-      new THREE.BoxGeometry(24, 0.18, 22),
+      new THREE.BoxGeometry(24, 0.08, 22),
       new THREE.MeshStandardMaterial({ color: 0x4b5259, roughness: 0.9 })
     );
-    lot.position.set(0, 0.38, -2);
+    lot.position.set(0, 0.0, -2);
     lot.receiveShadow = true;
-    g.add(lot);
+    g.add(lotBase, lot);
+    terrain.registerWalkablePad({
+      cx: p.x,
+      cz: p.z - 2,
+      halfW: 12,
+      halfD: 11,
+      topY: floorY,
+      rampMargin: 2.4,
+    });
 
     const wallMat = new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.75 });
     const fasciaMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.55 });
@@ -934,16 +1082,16 @@ export class PlacesSystem {
     this.glowMats.push(glassMat);
 
     const hall = new THREE.Mesh(new THREE.BoxGeometry(20, 5.2, 13), wallMat);
-    hall.position.set(0, 3.0, 3.5);
+    hall.position.set(0, 2.6, 3.5);
     hall.castShadow = true;
     hall.receiveShadow = true;
     const fascia = new THREE.Mesh(new THREE.BoxGeometry(20.3, 1.15, 13.3), fasciaMat);
-    fascia.position.set(0, 5.45, 3.5);
+    fascia.position.set(0, 5.05, 3.5);
     const roof = makeGableRoof(20.6, 13.6, 1.8, roofMat);
     roof.rotation.y = Math.PI / 2;
-    roof.position.set(0, 6.0, 3.5);
+    roof.position.set(0, 5.6, 3.5);
     const doors = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.8, 0.2), glassMat);
-    doors.position.set(0, 1.9, -3.05);
+    doors.position.set(0, 1.5, -3.05);
     g.add(hall, fascia, roof, doors);
 
     this.addSignBoard(
@@ -956,7 +1104,7 @@ export class PlacesSystem {
       7.4,
       1.35,
       0,
-      5.45,
+      5.05,
       -3.32,
       Math.PI
     );
@@ -970,7 +1118,7 @@ export class PlacesSystem {
       6.4,
       1.2,
       -10.25,
-      5.45,
+      5.05,
       3.5,
       -Math.PI / 2
     );
@@ -979,9 +1127,11 @@ export class PlacesSystem {
     collision.addRect(p.x, p.z + 3.5, 10.4, 6.9);
   }
 
-  private buildDelikatesyCentrum(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildDelikatesyCentrum(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
+    const fp = sampleFootprint(terrain, p.x, p.z, 6.7, 5.2);
+    const floorY = fp.maxY + 0.06;
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.3, p.z);
+    g.position.set(p.x, floorY, p.z);
 
     const wallMat = new THREE.MeshStandardMaterial({ color: 0xf4f5f6, roughness: 0.78 });
     const greenMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.6 });
@@ -993,17 +1143,23 @@ export class PlacesSystem {
     });
     this.glowMats.push(glassMat);
 
+    const plinth = createPlinthMesh(13.2, 10.2, 0.0, fp.minY - floorY - 1.3, this.stonePlinthMat);
     const hall = new THREE.Mesh(new THREE.BoxGeometry(13, 4.8, 10), wallMat);
-    hall.position.set(0, 2.7, 0);
+    hall.position.set(0, 2.4, 0);
     hall.castShadow = true;
     const fascia = new THREE.Mesh(new THREE.BoxGeometry(13.2, 1.0, 10.2), greenMat);
-    fascia.position.set(0, 4.9, 0);
+    fascia.position.set(0, 4.6, 0);
     const roof = makeGableRoof(13.8, 10.8, 2.2, greenMat);
     roof.rotation.y = Math.PI / 2;
-    roof.position.set(0, 5.4, 0);
+    roof.position.set(0, 5.1, 0);
     const doors = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.6, 0.2), glassMat);
-    doors.position.set(0, 1.7, -5.05);
-    g.add(hall, fascia, roof, doors);
+    doors.position.set(0, 1.4, -5.05);
+    g.add(plinth, hall, fascia, roof, doors);
+
+    const frontY = terrain.getHeightAt(p.x, p.z - 6.0);
+    if (floorY - frontY > 0.24) {
+      buildEntranceSteps(g, 0, -5.05, 4.6, 0.0, frontY - floorY, 0, -1, this.concreteCurbMat);
+    }
 
     this.addSignBoard(
       g,
@@ -1015,7 +1171,7 @@ export class PlacesSystem {
       6.4,
       1.15,
       0,
-      4.9,
+      4.6,
       -5.2,
       Math.PI
     );
@@ -1024,28 +1180,41 @@ export class PlacesSystem {
     collision.addRect(p.x, p.z, 6.8, 5.3);
   }
 
-  private buildRetailStrip(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildRetailStrip(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
+    const fp = sampleFootprint(terrain, p.x, p.z - 2, 14, 9);
+    const floorY = fp.maxY + 0.06;
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.3, p.z);
+    g.position.set(p.x, floorY, p.z);
 
+    const lotBase = createPlinthMesh(28, 18, 0.0, fp.minY - floorY - 1.3, this.concreteCurbMat);
+    lotBase.position.z = -2;
     const lot = new THREE.Mesh(
-      new THREE.BoxGeometry(28, 0.18, 18),
+      new THREE.BoxGeometry(28, 0.08, 18),
       new THREE.MeshStandardMaterial({ color: 0x4b5259, roughness: 0.9 })
     );
-    lot.position.set(0, 0.38, -2);
-    g.add(lot);
+    lot.position.set(0, 0.0, -2);
+    lot.receiveShadow = true;
+    g.add(lotBase, lot);
+    terrain.registerWalkablePad({
+      cx: p.x,
+      cz: p.z - 2,
+      halfW: 14,
+      halfD: 9,
+      topY: floorY,
+      rampMargin: 2.4,
+    });
 
     const baseWall = new THREE.Mesh(
       new THREE.BoxGeometry(24, 5.2, 10),
       new THREE.MeshStandardMaterial({ color: 0xe5e7eb, roughness: 0.78 })
     );
-    baseWall.position.set(0, 3.0, 2);
+    baseWall.position.set(0, 2.6, 2);
     baseWall.castShadow = true;
     const roof = new THREE.Mesh(
       new THREE.BoxGeometry(24.6, 0.4, 10.6),
       new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65 })
     );
-    roof.position.set(0, 5.7, 2);
+    roof.position.set(0, 5.3, 2);
     g.add(baseWall, roof);
 
     const winMat = new THREE.MeshStandardMaterial({
@@ -1057,21 +1226,23 @@ export class PlacesSystem {
     this.glowMats.push(winMat);
     for (const wx of [-7.5, 0, 7.5]) {
       const w = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.7, 0.2), winMat);
-      w.position.set(wx, 1.85, -3.05);
+      w.position.set(wx, 1.45, -3.05);
       g.add(w);
     }
 
-    this.addSignBoard(g, 'ROSSMANN', 'Drogeria', '#b91c1c', '#ffffff', '#fecaca', 6.4, 1.1, -7.5, 4.6, -3.15, Math.PI);
-    this.addSignBoard(g, 'PEPCO', 'Odzież i Dom', '#1e3a8a', '#ffffff', '#ef4444', 6.4, 1.1, 0, 4.6, -3.15, Math.PI);
-    this.addSignBoard(g, 'ALJAN', 'Supermarket • 1583A', '#d97706', '#ffffff', '#fde047', 6.4, 1.1, 7.5, 4.6, -3.15, Math.PI);
+    this.addSignBoard(g, 'ROSSMANN', 'Drogeria', '#b91c1c', '#ffffff', '#fecaca', 6.4, 1.1, -7.5, 4.2, -3.15, Math.PI);
+    this.addSignBoard(g, 'PEPCO', 'Odzież i Dom', '#1e3a8a', '#ffffff', '#ef4444', 6.4, 1.1, 0, 4.2, -3.15, Math.PI);
+    this.addSignBoard(g, 'ALJAN', 'Supermarket • 1583A', '#d97706', '#ffffff', '#fde047', 6.4, 1.1, 7.5, 4.2, -3.15, Math.PI);
 
     this.group.add(g);
     collision.addRect(p.x, p.z + 2, 12.4, 5.4);
   }
 
-  private buildLocalShop(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildLocalShop(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
+    const fp = sampleFootprint(terrain, p.x, p.z, 4.8, 3.8);
+    const floorY = fp.maxY + 0.06;
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.3, p.z);
+    g.position.set(p.x, floorY, p.z);
 
     const isGS = p.style === 'shop-gs';
     const wallPbr = createStuccoPBR(isGS ? '#e7dcc8' : '#efe7da', false);
@@ -1096,16 +1267,23 @@ export class PlacesSystem {
       side: THREE.DoubleSide,
     });
 
+    const plinth = createPlinthMesh(9.4, 7.4, 0.0, fp.minY - floorY - 1.3, this.stonePlinthMat);
     const body = new THREE.Mesh(new THREE.BoxGeometry(9.2, 4.2, 7.2), wallMat);
-    body.position.set(0, 2.4, 0);
+    body.position.set(0, 2.1, 0);
     body.castShadow = true;
     const roof = makeGableRoof(10.0, 8.0, 2.2, roofMat);
     roof.rotation.y = Math.PI / 2;
-    roof.position.set(0, 4.45, 0);
-    g.add(body, roof);
+    roof.position.set(0, 4.15, 0);
+    g.add(plinth, body, roof);
 
-    const faceZ = p.spawnOffset[1] < 0 ? -3.65 : 3.65;
-    const rotY = p.spawnOffset[1] < 0 ? Math.PI : 0;
+    const frontNeg = p.spawnOffset[1] < 0;
+    const faceZ = frontNeg ? -3.65 : 3.65;
+    const rotY = frontNeg ? Math.PI : 0;
+    const frontY = terrain.getHeightAt(p.x, p.z + (frontNeg ? -4.5 : 4.5));
+    if (floorY - frontY > 0.24) {
+      buildEntranceSteps(g, 0, faceZ, 2.8, 0.0, frontY - floorY, 0, frontNeg ? -1 : 1, this.stonePlinthMat);
+    }
+
     const awning = new THREE.Mesh(
       new THREE.BoxGeometry(5.2, 0.2, 1.4),
       new THREE.MeshStandardMaterial({
@@ -1113,8 +1291,8 @@ export class PlacesSystem {
         roughness: 0.8,
       })
     );
-    awning.rotation.x = p.spawnOffset[1] < 0 ? 0.25 : -0.25;
-    awning.position.set(0, 2.9, faceZ * 1.18);
+    awning.rotation.x = frontNeg ? 0.25 : -0.25;
+    awning.position.set(0, 2.6, faceZ * 1.18);
     g.add(awning);
 
     this.addSignBoard(
@@ -1127,7 +1305,7 @@ export class PlacesSystem {
       5.4,
       0.95,
       0,
-      3.85,
+      3.55,
       faceZ,
       rotY
     );
@@ -1136,16 +1314,17 @@ export class PlacesSystem {
     collision.addRect(p.x, p.z, 4.9, 3.9);
   }
 
-  private buildPostOffice(p: PlaceData, y: number): void {
+  private buildPostOffice(p: PlaceData, terrain: TerrainSystem): void {
+    const postY = terrain.getHeightAt(p.x, p.z - 4);
     const g = new THREE.Group();
-    g.position.set(p.x, y, p.z);
+    g.position.set(p.x, postY, p.z);
 
     // Classic Polish red Poczta Polska mailbox + standing signboard outside Urząd Gminy 1399
     const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.08, 1.3, 6),
+      new THREE.CylinderGeometry(0.06, 0.08, 1.75, 6),
       new THREE.MeshStandardMaterial({ color: 0x374151 })
     );
-    pole.position.set(0, 0.65, -4);
+    pole.position.set(0, 0.425, -4);
     const box = new THREE.Mesh(
       new THREE.BoxGeometry(0.5, 0.65, 0.36),
       new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 })
@@ -1172,25 +1351,25 @@ export class PlacesSystem {
     this.group.add(g);
   }
 
-  private buildPharmacy(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildPharmacy(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
+    const fp = sampleFootprint(terrain, p.x, p.z, 5.0, 4.0);
+    const floorY = fp.maxY + 0.06;
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.3, p.z);
+    g.position.set(p.x, floorY, p.z);
 
+    const plinth = createPlinthMesh(9.8, 7.8, 0.0, fp.minY - floorY - 1.3, this.stonePlinthMat);
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(9.6, 4.6, 7.6),
       new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.78 })
     );
-    body.position.set(0, 2.6, 0);
+    body.position.set(0, 2.3, 0);
     body.castShadow = true;
-    const roof = makeGableRoof(
-      10.4,
-      8.4,
-      2.0,
+    const roof = makeGableRoof(10.4, 8.4, 2.0,
       new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.65, side: THREE.DoubleSide })
     );
     roof.rotation.y = Math.PI / 2;
-    roof.position.set(0, 4.85, 0);
-    g.add(body, roof);
+    roof.position.set(0, 4.55, 0);
+    g.add(plinth, body, roof);
 
     const crossMat = new THREE.MeshStandardMaterial({
       color: 0x22c55e,
@@ -1204,12 +1383,29 @@ export class PlacesSystem {
     const faceX = p.spawnOffset[0] < 0 && faceZ === 0 ? -4.9 : 0;
     const rotY = faceZ < 0 ? Math.PI : faceZ > 0 ? 0 : -Math.PI / 2;
 
+    const dirX = faceX < 0 ? -1 : 0;
+    const dirZ = faceZ < 0 ? -1 : faceZ > 0 ? 1 : 0;
+    const frontY = terrain.getHeightAt(p.x + dirX * 5.8, p.z + dirZ * 4.8);
+    if (floorY - frontY > 0.24) {
+      buildEntranceSteps(
+        g,
+        faceX !== 0 ? faceX : 0,
+        faceZ !== 0 ? faceZ : 0,
+        2.8,
+        0.0,
+        frontY - floorY,
+        dirX,
+        dirZ,
+        this.concreteCurbMat
+      );
+    }
+
     const cV = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.85, 0.14), crossMat);
     const cH = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.24, 0.14), crossMat);
     const cx = faceX !== 0 ? faceX - 0.3 : 3.2;
     const cz = faceZ !== 0 ? faceZ : 2.5;
-    cV.position.set(cx, 3.2, cz);
-    cH.position.set(cx, 3.2, cz);
+    cV.position.set(cx, 2.9, cz);
+    cH.position.set(cx, 2.9, cz);
     cV.rotation.y = rotY;
     cH.rotation.y = rotY;
     g.add(cV, cH);
@@ -1224,7 +1420,7 @@ export class PlacesSystem {
       5.4,
       0.95,
       faceX !== 0 ? faceX : 0,
-      4.1,
+      3.8,
       faceZ !== 0 ? faceZ : 0,
       rotY
     );
@@ -1233,17 +1429,25 @@ export class PlacesSystem {
     collision.addRect(p.x, p.z, 5.0, 4.0);
   }
 
-  private buildBank(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildBank(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
+    const fp = sampleFootprint(terrain, p.x, p.z, 4.7, 3.7);
+    const floorY = fp.maxY + 0.06;
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.3, p.z);
+    g.position.set(p.x, floorY, p.z);
 
+    const plinth = createPlinthMesh(9.2, 7.2, 0.0, fp.minY - floorY - 1.3, this.stonePlinthMat);
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(9.0, 4.5, 7.0),
       new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.78 })
     );
-    body.position.set(0, 2.55, 0);
+    body.position.set(0, 2.25, 0);
     body.castShadow = true;
-    g.add(body);
+    g.add(plinth, body);
+
+    const frontY = terrain.getHeightAt(p.x, p.z - 4.5);
+    if (floorY - frontY > 0.24) {
+      buildEntranceSteps(g, 0, -3.55, 2.8, 0.0, frontY - floorY, 0, -1, this.stonePlinthMat);
+    }
 
     this.addSignBoard(
       g,
@@ -1255,7 +1459,7 @@ export class PlacesSystem {
       5.6,
       1.0,
       0,
-      4.1,
+      3.8,
       -3.55,
       Math.PI
     );
@@ -1264,21 +1468,33 @@ export class PlacesSystem {
     collision.addRect(p.x, p.z, 4.8, 3.8);
   }
 
-  private buildFuelStation(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildFuelStation(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
+    const fp = sampleFootprint(terrain, p.x, p.z, 10, 8);
+    const floorY = fp.maxY + 0.06;
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.25, p.z);
+    g.position.set(p.x, floorY, p.z);
 
+    const base = createPlinthMesh(20, 16, 0.0, fp.minY - floorY - 1.3, this.concreteCurbMat);
     const concrete = new THREE.Mesh(
-      new THREE.BoxGeometry(20, 0.2, 16),
+      new THREE.BoxGeometry(20, 0.08, 16),
       new THREE.MeshStandardMaterial({ color: 0x52525b, roughness: 0.88 })
     );
-    concrete.position.y = 0.35;
-    g.add(concrete);
+    concrete.position.y = 0.0;
+    concrete.receiveShadow = true;
+    g.add(base, concrete);
+    terrain.registerWalkablePad({
+      cx: p.x,
+      cz: p.z,
+      halfW: 10,
+      halfD: 8,
+      topY: floorY,
+      rampMargin: 2.4,
+    });
 
     // Canopy
     const canopyMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.5 });
     const canopy = new THREE.Mesh(new THREE.BoxGeometry(13, 0.85, 8.5), canopyMat);
-    canopy.position.set(0, 5.2, -2);
+    canopy.position.set(0, 4.85, -2);
     canopy.castShadow = true;
     g.add(canopy);
 
@@ -1286,7 +1502,7 @@ export class PlacesSystem {
     for (const px of [-4.5, 4.5]) {
       for (const pz of [-4.5, 0.5]) {
         const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 4.8, 8), pillarMat);
-        pil.position.set(px, 2.7, pz);
+        pil.position.set(px, 2.35, pz);
         pil.castShadow = true;
         g.add(pil);
       }
@@ -1296,7 +1512,7 @@ export class PlacesSystem {
     const pumpMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.5 });
     for (const px of [-2.2, 2.2]) {
       const pump = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.8, 0.6), pumpMat);
-      pump.position.set(px, 1.3, -2);
+      pump.position.set(px, 0.9, -2);
       g.add(pump);
     }
 
@@ -1305,7 +1521,7 @@ export class PlacesSystem {
       new THREE.BoxGeometry(10, 3.8, 5.5),
       new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.8 })
     );
-    shop.position.set(0, 2.3, 4.8);
+    shop.position.set(0, 1.9, 4.8);
     shop.castShadow = true;
     g.add(shop);
 
@@ -1319,7 +1535,7 @@ export class PlacesSystem {
       7.2,
       1.2,
       0,
-      5.2,
+      4.85,
       -6.3,
       Math.PI
     );
@@ -1328,9 +1544,11 @@ export class PlacesSystem {
     collision.addRect(p.x, p.z + 4.8, 5.3, 3.0);
   }
 
-  private buildFireStation(p: PlaceData, y: number, collision: CollisionGrid): void {
+  private buildFireStation(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
+    const fp = sampleFootprint(terrain, p.x, p.z, 6.0, 4.5);
+    const floorY = fp.maxY + 0.06;
     const g = new THREE.Group();
-    g.position.set(p.x, y - 0.3, p.z);
+    g.position.set(p.x, floorY, p.z);
 
     const wallMat = new THREE.MeshStandardMaterial({ color: 0xf1ece1, roughness: 0.84 });
     const redMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.55 });
@@ -1340,18 +1558,22 @@ export class PlacesSystem {
       side: THREE.DoubleSide,
     });
 
+    const plinth = createPlinthMesh(11.7, 8.7, 0.0, fp.minY - floorY - 1.3, this.concreteCurbMat);
     const body = new THREE.Mesh(new THREE.BoxGeometry(11.5, 5.4, 8.5), wallMat);
-    body.position.set(0, 3.0, 0);
+    body.position.set(0, 2.7, 0);
     body.castShadow = true;
     const roof = makeGableRoof(12.2, 9.2, 2.2, roofMat);
     roof.rotation.y = Math.PI / 2;
-    roof.position.set(0, 5.65, 0);
+    roof.position.set(0, 5.35, 0);
 
     // Hose tower accent
+    const towerPlinth = createPlinthMesh(2.8, 2.8, 0.0, fp.minY - floorY - 1.3, this.concreteCurbMat);
+    towerPlinth.position.x = 4.5;
+    towerPlinth.position.z = -2.5;
     const tower = new THREE.Mesh(new THREE.BoxGeometry(2.6, 8.5, 2.6), wallMat);
-    tower.position.set(4.5, 4.5, -2.5);
+    tower.position.set(4.5, 4.25, -2.5);
     tower.castShadow = true;
-    g.add(body, roof, tower);
+    g.add(plinth, body, roof, towerPlinth, tower);
 
     const rotY = p.spawnOffset[0] < 0 ? -Math.PI / 2 : 0;
     const doorZ = p.spawnOffset[0] < 0 ? 0 : 4.3;
@@ -1359,10 +1581,28 @@ export class PlacesSystem {
 
     for (const offset of [-2.4, 2.4]) {
       const door = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3.4, 0.2), redMat);
-      if (rotY === 0) door.position.set(offset, 2.0, doorZ);
-      else door.position.set(doorX, 2.0, offset);
+      if (rotY === 0) door.position.set(offset, 1.7, doorZ);
+      else door.position.set(doorX, 1.7, offset);
       door.rotation.y = rotY;
       g.add(door);
+    }
+
+    const frontY = terrain.getHeightAt(
+      p.x + (rotY === 0 ? 0 : -7.0),
+      p.z + (rotY === 0 ? 5.6 : 0)
+    );
+    if (floorY - frontY > 0.24) {
+      buildEntranceSteps(
+        g,
+        doorX,
+        doorZ,
+        7.8,
+        0.0,
+        frontY - floorY,
+        rotY === 0 ? 0 : -1,
+        rotY === 0 ? 1 : 0,
+        this.concreteCurbMat
+      );
     }
 
     this.addSignBoard(
@@ -1375,7 +1615,7 @@ export class PlacesSystem {
       6.0,
       1.05,
       doorX,
-      4.7,
+      4.4,
       doorZ,
       rotY
     );
@@ -1418,12 +1658,15 @@ export class PlacesSystem {
         if (!terrain.isInsideMarkowa(sx, sz)) continue;
 
         placed.push([mx, mz]);
-        const sy = terrain.getHeightAt(sx, sz);
+        const rotY = Math.atan2(bx - ax, bz - az);
+        const stopFp = sampleFootprint(terrain, sx, sz, 1.2, 2.2, rotY);
+        const stopY = stopFp.maxY + 0.06;
 
         const bg = new THREE.Group();
-        bg.position.set(sx, sy, sz);
-        bg.rotation.y = Math.atan2(bx - ax, bz - az);
+        bg.position.set(sx, stopY, sz);
+        bg.rotation.y = rotY;
 
+        const pad = createPlinthMesh(2.2, 4.2, 0.0, stopFp.minY - stopY - 0.9, this.concreteCurbMat);
         const roof = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.12, 3.6), steelMat);
         roof.position.y = 2.4;
         const backGlass = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.1, 3.4), glassMat);
@@ -1436,7 +1679,7 @@ export class PlacesSystem {
         d15.position.set(-0.5, 2.55, 2.1);
         d15.rotation.y = Math.PI / 2;
 
-        bg.add(roof, backGlass, bench, pole, d15);
+        bg.add(pad, roof, backGlass, bench, pole, d15);
         this.group.add(bg);
       }
     }

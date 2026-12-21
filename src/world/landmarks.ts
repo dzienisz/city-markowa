@@ -3,6 +3,14 @@ import { LandmarkData, MarkowaData } from '../types';
 import { CollisionGrid } from './buildings';
 import { TerrainSystem } from './terrain';
 import {
+  buildEntranceSteps,
+  buildTerrainConformingPath,
+  buildTerrainConformingRailFence,
+  buildTerrainConformingWall,
+  createPlinthMesh,
+  sampleFootprint,
+} from './terrainFit';
+import {
   createBrickPBR,
   createConcretePBR,
   createCortenPBR,
@@ -227,59 +235,17 @@ export class LandmarksSystem {
     this.waypointBeam.visible = false;
     this.group.add(this.waypointBeam);
 
-    const foundationMat = new THREE.MeshStandardMaterial({
-      color: 0x6f6c64,
-      roughness: 0.94,
-    });
     for (const lm of data.landmarks) {
-      const y = terrain.getHeightAt(lm.x, lm.z);
-      const before = this.group.children.length;
       if (lm.id === 'kosciol-sw-doroty') {
-        this.buildChurch(lm.x, y, lm.z, collision);
+        this.buildChurch(lm.x, lm.z, terrain, collision);
       } else if (lm.id === 'muzeum-ulmow') {
-        this.buildUlmaMuseum(lm.x, y, lm.z, collision);
+        this.buildUlmaMuseum(lm.x, lm.z, terrain, collision);
       } else if (lm.id === 'sad-pamieci') {
-        this.buildMemorialOrchard(lm.x, y, lm.z, collision);
+        this.buildMemorialOrchard(lm.x, lm.z, terrain, collision);
       } else if (lm.id === 'skansen-markowa') {
-        this.buildSkansen(lm.x, y, lm.z, collision);
+        this.buildSkansen(lm.x, lm.z, terrain, collision);
       } else if (lm.id === 'cmentarz-parafialny') {
-        this.buildCemetery(lm.x, y, lm.z, collision);
-      }
-      // Deep buried foundation skirt under every landmark base/building so downhill edges never float on NMT slopes
-      if (this.group.children.length > before) {
-        const lg = this.group.children[this.group.children.length - 1];
-        lg.updateMatrixWorld(true);
-        const box = new THREE.Box3();
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        const skirts: THREE.Mesh[] = [];
-        for (const child of lg.children) {
-          if (!(child instanceof THREE.Mesh)) continue;
-          box.setFromObject(child);
-          box.getSize(size);
-          box.getCenter(center);
-          const minDim = Math.min(size.x, size.z);
-          if (box.min.y <= y + 0.55 && minDim >= 2.2 && Math.max(size.x, size.z) <= 55 && box.max.y - box.min.y >= 0.25) {
-            const cMinY = Math.min(
-              terrain.getHeightAt(box.min.x, box.min.z),
-              terrain.getHeightAt(box.max.x, box.min.z),
-              terrain.getHeightAt(box.min.x, box.max.z),
-              terrain.getHeightAt(box.max.x, box.max.z),
-              y
-            );
-            const drop = Math.max(0, y - cMinY);
-            const skirtH = Math.max(2.6, drop + 2.0);
-            const topWorldY = Math.min(y + 0.12, box.min.y + 0.12);
-            const skirt = new THREE.Mesh(
-              new THREE.BoxGeometry(Math.max(1.0, size.x - 0.12), skirtH, Math.max(1.0, size.z - 0.12)),
-              foundationMat
-            );
-            skirt.position.set(center.x, topWorldY - skirtH * 0.5, center.z);
-            skirt.receiveShadow = true;
-            skirts.push(skirt);
-          }
-        }
-        skirts.forEach((s) => this.group.add(s));
+        this.buildCemetery(lm.x, lm.z, terrain, collision);
       }
       this.buildInfoPillar(lm, terrain);
     }
@@ -308,12 +274,20 @@ export class LandmarksSystem {
 
   private buildChurch(
     x: number,
-    y: number,
     z: number,
+    terrain: TerrainSystem,
     collision: CollisionGrid
   ): void {
     const g = new THREE.Group();
-    g.position.set(x, y - 0.5, z);
+    g.position.set(x, 0, z);
+
+    const fp = sampleFootprint(terrain, x, z, 11.5, 18.5);
+    const floorY = fp.maxY + 0.12;
+    const plinthBottomLocal = fp.minY - floorY - 1.6;
+
+    const churchGroup = new THREE.Group();
+    churchGroup.position.set(0, floorY, 0);
+    g.add(churchGroup);
 
     const ochrePbr = createStuccoPBR('#d3a44a', false, false);
     const creamPbr = createStuccoPBR('#f1e6cf', false, true, 1);
@@ -382,70 +356,95 @@ export class LandmarksSystem {
       emissiveIntensity: 0.2,
     });
 
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(20.5, 1.4, 34.8), stoneMat);
-    plinth.position.set(0, 0.7, 0);
-    plinth.castShadow = true;
-    plinth.receiveShadow = true;
-    g.add(plinth);
+    // Tailored stone plinths (podmurówka) matching nave, transept, tower, and apse footprints
+    const mainPlinth = createPlinthMesh(20.5, 34.8, 0.0, plinthBottomLocal, stoneMat);
+    const trPlinth = createPlinthMesh(24.4, 9.0, 0.0, plinthBottomLocal, stoneMat);
+    trPlinth.position.z = -2.5;
+    const towPlinth = createPlinthMesh(7.2, 7.2, 0.0, plinthBottomLocal, stoneMat);
+    towPlinth.position.z = 15.2;
+    const apsePlinthH = Math.max(0.4, -plinthBottomLocal);
+    const apsePlinth = new THREE.Mesh(
+      new THREE.CylinderGeometry(5.9, 6.0, apsePlinthH, 6),
+      stoneMat
+    );
+    apsePlinth.position.set(0, plinthBottomLocal + apsePlinthH * 0.5, -15.6);
+    apsePlinth.castShadow = true;
+    apsePlinth.receiveShadow = true;
+    churchGroup.add(mainPlinth, trPlinth, towPlinth, apsePlinth);
 
-    for (let s = 0; s < 3; s++) {
-      const step = new THREE.Mesh(
-        new THREE.BoxGeometry(7.2 + s * 0.8, 0.38, 1.1),
-        stoneMat
-      );
-      step.position.set(0, 0.9 - s * 0.3, 18.8 + s * 0.85);
-      step.receiveShadow = true;
-      g.add(step);
-    }
+    // Dynamic front entrance stairs descending directly to hillside terrain
+    const frontGroundY = terrain.getHeightAt(x, z + 21.2);
+    buildEntranceSteps(
+      churchGroup,
+      0,
+      17.4,
+      7.6,
+      0.0,
+      frontGroundY - floorY,
+      0,
+      1,
+      stoneMat,
+      stoneMat,
+      { terrain, originX: x, originY: floorY, originZ: z }
+    );
+    terrain.registerWalkablePad({
+      cx: x,
+      cz: z + 17.4,
+      halfW: 4.0,
+      halfD: 0.6,
+      topY: floorY,
+      rampMargin: 0.5,
+    });
 
     for (const side of [-1, 1]) {
-      const bolPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 1.0, 8), ironMat);
-      bolPost.position.set(side * 4.1, 0.6, 20.6);
+      const by = terrain.getHeightAt(x + side * 4.1, z + 20.6);
+      const bolPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 1.35, 8), ironMat);
+      bolPost.position.set(side * 4.1, by + 0.35, 20.6);
       const bolLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), this.bollardMat);
-      bolLamp.position.set(side * 4.1, 1.15, 20.6);
+      bolLamp.position.set(side * 4.1, by + 1.05, 20.6);
       g.add(bolPost, bolLamp);
     }
 
     // Main high nave + lower basilica side aisles (matching ref_kosciol.jpg!)
     const nave = new THREE.Mesh(new THREE.BoxGeometry(11.8, 12.2, 27.5), ochreMat);
-    nave.position.set(0, 7.4, 0);
+    nave.position.set(0, 6.0, 0);
     nave.castShadow = true;
     nave.receiveShadow = true;
-    g.add(nave);
+    churchGroup.add(nave);
 
     const cornice = new THREE.Mesh(new THREE.BoxGeometry(12.3, 0.48, 28.0), creamMat);
-    cornice.position.set(0, 13.4, 0);
-    g.add(cornice);
+    cornice.position.set(0, 12.0, 0);
+    churchGroup.add(cornice);
 
     // Lower side aisles along left & right of nave with burgundy lean-to roofs
     for (const side of [-1, 1]) {
       const aisle = new THREE.Mesh(new THREE.BoxGeometry(3.4, 6.8, 24.5), ochreMat);
-      aisle.position.set(side * 7.6, 4.7, 0.4);
+      aisle.position.set(side * 7.6, 3.3, 0.4);
       aisle.castShadow = true;
       aisle.receiveShadow = true;
-      g.add(aisle);
+      churchGroup.add(aisle);
 
       const aisleRoof = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.25, 25.0), roofMat);
-      aisleRoof.position.set(side * 7.65, 8.6, 0.4);
+      aisleRoof.position.set(side * 7.65, 7.2, 0.4);
       aisleRoof.rotation.z = side > 0 ? -0.44 : 0.44;
       aisleRoof.castShadow = true;
-      g.add(aisleRoof);
+      churchGroup.add(aisleRoof);
     }
 
     const naveRoof = makeGableRoofMesh(28.5, 12.6, 6.2, roofMat);
-    naveRoof.position.set(0, 13.5, 0);
-    g.add(naveRoof);
+    naveRoof.position.set(0, 12.1, 0);
+    churchGroup.add(naveRoof);
 
     // Transept with brick-banded gable & twin lancet windows (ref_kosciol.jpg)
     const transept = new THREE.Mesh(new THREE.BoxGeometry(24.0, 10.6, 8.6), ochreMat);
-    transept.position.set(0, 6.6, -2.5);
+    transept.position.set(0, 5.2, -2.5);
     transept.castShadow = true;
-    g.add(transept);
+    churchGroup.add(transept);
 
     const transeptRoof = makeGableRoofMesh(24.8, 9.2, 5.4, roofMat);
     transeptRoof.rotation.y = Math.PI / 2;
-    transeptRoof.position.set(0, 11.9, -2.5);
-    g.add(transeptRoof);
+    transeptRoof.position.set(0, 10.5, -2.5);
+    churchGroup.add(transeptRoof);
 
     const trGableShape = new THREE.Shape();
     trGableShape.moveTo(-4.3, 0);
@@ -456,66 +455,66 @@ export class LandmarksSystem {
     for (const side of [-1, 1]) {
       const tg = new THREE.Mesh(trGableGeom, ochreMat);
       tg.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      tg.position.set(side * 12.01, 11.9, -2.5);
-      g.add(tg);
+      tg.position.set(side * 12.01, 10.5, -2.5);
+      churchGroup.add(tg);
 
       // Tall lancet window in transept
       const bigWin = makeGothicWindowMesh(2.0, 5.8, this.churchWindowMat);
       bigWin.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      bigWin.position.set(side * 12.05, 4.2, -2.5);
+      bigWin.position.set(side * 12.05, 2.8, -2.5);
       // Pair of small windows in gable peak above
       const sWin1 = makeGothicWindowMesh(0.55, 1.5, this.churchWindowMat);
       sWin1.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      sWin1.position.set(side * 12.05, 12.6, -3.05);
+      sWin1.position.set(side * 12.05, 11.2, -3.05);
       const sWin2 = makeGothicWindowMesh(0.55, 1.5, this.churchWindowMat);
       sWin2.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      sWin2.position.set(side * 12.05, 12.6, -1.95);
-      g.add(bigWin, sWin1, sWin2);
+      sWin2.position.set(side * 12.05, 11.2, -1.95);
+      churchGroup.add(bigWin, sWin1, sWin2);
     }
 
     const apse = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 5.8, 10.4, 6), ochreMat);
-    apse.position.set(0, 6.4, -15.6);
+    apse.position.set(0, 5.0, -15.6);
     apse.castShadow = true;
     const apseRoof = new THREE.Mesh(new THREE.ConeGeometry(6.1, 5.5, 6), roofMat);
-    apseRoof.position.set(0, 14.3, -15.6);
+    apseRoof.position.set(0, 12.9, -15.6);
     apseRoof.castShadow = true;
-    g.add(apse, apseRoof);
+    churchGroup.add(apse, apseRoof);
 
     // Stepped ochre buttresses with red brick trim bands (ref_kosciol.jpg)
     for (let zOff = -11; zOff <= 11; zOff += 5.5) {
       if (Math.abs(zOff + 2.5) < 3.5) continue;
       for (const side of [-1, 1]) {
         const b1 = new THREE.Mesh(new THREE.BoxGeometry(1.15, 5.6, 1.0), ochreMat);
-        b1.position.set(side * 9.5, 4.0, zOff);
+        b1.position.set(side * 9.5, 2.6, zOff);
         b1.castShadow = true;
         const bBand = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.45, 1.08), brickMat);
-        bBand.position.set(side * 9.5, 5.6, zOff);
+        bBand.position.set(side * 9.5, 4.2, zOff);
         const cap = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.3, 1.1), stoneMat);
-        cap.position.set(side * 9.5, 7.0, zOff);
-        g.add(b1, bBand, cap);
+        cap.position.set(side * 9.5, 5.6, zOff);
+        churchGroup.add(b1, bBand, cap);
       }
     }
 
     // Tall front clock tower with 4 pointed gables (szczyciki), corner pinnacles & burgundy spire
     const tower = new THREE.Mesh(new THREE.BoxGeometry(6.6, 22.8, 6.6), ochreMat);
-    tower.position.set(0, 12.3, 15.2);
+    tower.position.set(0, 10.9, 15.2);
     tower.castShadow = true;
-    g.add(tower);
+    churchGroup.add(tower);
 
     const belfry = new THREE.Mesh(new THREE.BoxGeometry(6.0, 5.4, 6.0), ochreMat);
-    belfry.position.set(0, 24.8, 15.2);
+    belfry.position.set(0, 23.4, 15.2);
     belfry.castShadow = true;
-    g.add(belfry);
+    churchGroup.add(belfry);
 
     const clockMat = new THREE.MeshStandardMaterial({
       map: makeClockDialTexture(),
       roughness: 0.45,
     });
     const clockOffsets: { pos: [number, number, number]; rotY: number; gPos: [number, number, number] }[] = [
-      { pos: [0, 26.8, 18.28], rotY: 0, gPos: [0, 27.3, 18.22] },
-      { pos: [0, 26.8, 12.12], rotY: Math.PI, gPos: [0, 27.3, 12.18] },
-      { pos: [3.08, 26.8, 15.2], rotY: Math.PI / 2, gPos: [3.02, 27.3, 15.2] },
-      { pos: [-3.08, 26.8, 15.2], rotY: -Math.PI / 2, gPos: [-3.02, 27.3, 15.2] },
+      { pos: [0, 25.4, 18.28], rotY: 0, gPos: [0, 25.9, 18.22] },
+      { pos: [0, 25.4, 12.12], rotY: Math.PI, gPos: [0, 25.9, 12.18] },
+      { pos: [3.08, 25.4, 15.2], rotY: Math.PI / 2, gPos: [3.02, 25.9, 15.2] },
+      { pos: [-3.08, 25.4, 15.2], rotY: -Math.PI / 2, gPos: [-3.02, 25.9, 15.2] },
     ];
     const clockGableShape = new THREE.Shape();
     clockGableShape.moveTo(-2.4, -1.6);
@@ -531,44 +530,44 @@ export class LandmarksSystem {
       const dial = new THREE.Mesh(new THREE.CircleGeometry(0.95, 20), clockMat);
       dial.position.set(...cd.pos);
       dial.rotation.y = cd.rotY;
-      g.add(cGable, dial);
+      churchGroup.add(cGable, dial);
     }
 
     for (const px of [-2.85, 2.85]) {
       for (const pz of [12.35, 18.05]) {
         const pin = new THREE.Mesh(new THREE.ConeGeometry(0.45, 3.6, 4), roofMat);
         pin.rotation.y = Math.PI / 4;
-        pin.position.set(px, 29.0, pz);
-        g.add(pin);
+        pin.position.set(px, 27.6, pz);
+        churchGroup.add(pin);
       }
     }
 
     const spire = new THREE.Mesh(new THREE.ConeGeometry(3.4, 14.5, 8), roofMat);
-    spire.position.set(0, 34.8, 15.2);
+    spire.position.set(0, 33.4, 15.2);
     spire.castShadow = true;
-    g.add(spire);
+    churchGroup.add(spire);
 
     const crossV = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.0, 6), goldMat);
-    crossV.position.set(0, 42.9, 15.2);
+    crossV.position.set(0, 41.5, 15.2);
     const crossH = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.5, 6), goldMat);
     crossH.rotation.z = Math.PI / 2;
-    crossH.position.set(0, 43.4, 15.2);
-    g.add(crossV, crossH);
+    crossH.position.set(0, 42.0, 15.2);
+    churchGroup.add(crossV, crossH);
 
     // Signature turquoise-patinated copper fleche (sygnaturka, ref_kosciol.jpg!)
     const lantern = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.15, 3.2, 6), patinaMat);
-    lantern.position.set(0, 20.0, -2.5);
+    lantern.position.set(0, 18.6, -2.5);
     const fleche = new THREE.Mesh(new THREE.ConeGeometry(1.15, 6.4, 6), patinaMat);
-    fleche.position.set(0, 24.6, -2.5);
-    g.add(lantern, fleche);
+    fleche.position.set(0, 23.2, -2.5);
+    churchGroup.add(lantern, fleche);
 
     for (let zOff = -8.5; zOff <= 8.5; zOff += 5.5) {
       if (Math.abs(zOff + 2.5) < 3.0) continue;
       for (const side of [-1, 1]) {
         const win = makeGothicWindowMesh(1.3, 4.0, this.churchWindowMat);
-        win.position.set(side * 9.32, 3.2, zOff);
+        win.position.set(side * 9.32, 1.8, zOff);
         win.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-        g.add(win);
+        churchGroup.add(win);
       }
     }
 
@@ -577,12 +576,17 @@ export class LandmarksSystem {
       4.6,
       new THREE.MeshStandardMaterial({ color: 0x3b2416, roughness: 0.82 })
     );
-    portalArch.position.set(0, 1.35, 18.56);
-    g.add(portalArch);
+    portalArch.position.set(0, -0.05, 18.56);
+    churchGroup.add(portalArch);
 
-    // Classic cream Plebania (Rectory) with burgundy hipped roof visible right next to church
+    // Classic cream Plebania (Rectory) independently seated on its own terrain level
+    const plebWX = x + 20.5;
+    const plebWZ = z + 14.0;
+    const plebFp = sampleFootprint(terrain, plebWX, plebWZ, 6.0, 7.8);
+    const plebFloorY = plebFp.maxY + 0.12;
     const plebania = new THREE.Group();
-    plebania.position.set(20.5, 0.4, 14.0);
+    plebania.position.set(20.5, plebFloorY, 14.0);
+    const plebPlinth = createPlinthMesh(11.8, 15.3, 0.05, plebFp.minY - plebFloorY - 1.3, stoneMat);
     const plebBody = new THREE.Mesh(new THREE.BoxGeometry(11.5, 4.4, 15.0), creamMat);
     plebBody.position.y = 2.2;
     plebBody.castShadow = true;
@@ -592,22 +596,63 @@ export class LandmarksSystem {
     plebRoof.scale.set(1.0, 1.0, 1.28);
     plebRoof.position.y = 6.0;
     plebRoof.castShadow = true;
-    plebania.add(plebBody, plebRoof);
+    plebania.add(plebPlinth, plebBody, plebRoof);
+    const plebFrontGround = terrain.getHeightAt(plebWX, plebWZ + 8.6);
+    if (plebFloorY - plebFrontGround > 0.25) {
+      buildEntranceSteps(
+        plebania,
+        0,
+        7.55,
+        2.8,
+        0.05,
+        plebFrontGround - plebFloorY,
+        0,
+        1,
+        stoneMat
+      );
+    }
     g.add(plebania);
 
-    // Churchyard wall & wrought-iron pickets
+    // Terrain-conforming churchyard wall, stone gate pillars & wrought-iron fence
     for (const side of [-1, 1]) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.75, 0.45), ochreMat);
-      wall.position.set(side * 6.8, 0.4, 22.0);
-      wall.castShadow = true;
-      const topRail = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.08, 0.08), ironMat);
-      topRail.position.set(side * 6.8, 1.35, 22.0);
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.85, 0.75), stoneMat);
-      post.position.set(side * 2.4, 0.92, 22.0);
-      g.add(wall, topRail, post);
+      const innerX = side * 2.8;
+      const outerX = side * 11.0;
+      const wall = buildTerrainConformingWall(
+        terrain,
+        x + Math.min(innerX, outerX),
+        z + 22.0,
+        x + Math.max(innerX, outerX),
+        z + 22.0,
+        0.78,
+        0.45,
+        ochreMat,
+        2.0,
+        0.8,
+        x,
+        z
+      );
+      g.add(wall);
+
+      const postH = terrain.getHeightAt(x + side * 2.4, z + 22.0);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.65, 0.75), stoneMat);
+      post.position.set(side * 2.4, postH + 0.52, 22.0);
+      post.castShadow = true;
+      g.add(post);
+
+      const r0y = terrain.getHeightAt(x + innerX, z + 22.0) + 1.38;
+      const r1y = terrain.getHeightAt(x + outerX, z + 22.0) + 1.38;
+      const pA = new THREE.Vector3(innerX, r0y, 22.0);
+      const pB = new THREE.Vector3(outerX, r1y, 22.0);
+      const railLen = pA.distanceTo(pB);
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, railLen), ironMat);
+      topRail.position.copy(pA).add(pB).multiplyScalar(0.5);
+      topRail.lookAt(pB);
+      g.add(topRail);
+
       for (let px = 3.2; px <= 10.6; px += 0.9) {
-        const picket = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.7, 5), ironMat);
-        picket.position.set(side * px, 1.1, 22.0);
+        const py = terrain.getHeightAt(x + side * px, z + 22.0);
+        const picket = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.72, 5), ironMat);
+        picket.position.set(side * px, py + 1.05, 22.0);
         g.add(picket);
       }
     }
@@ -619,13 +664,22 @@ export class LandmarksSystem {
 
   private buildUlmaMuseum(
     x: number,
-    y: number,
     z: number,
+    terrain: TerrainSystem,
     collision: CollisionGrid
   ): void {
     // Faithful model based on Nizio Design International architecture & Wikimedia photo (ref_muzeum.jpg)
     const g = new THREE.Group();
-    g.position.set(x, y - 0.5, z);
+    g.position.set(x, 0, z);
+
+    // Sample the Memory Plaza terrace (x+2, z+7, 44x26m covering z=-6..+20)
+    const plazaFp = sampleFootprint(terrain, x + 2.0, z + 7.0, 21.5, 13.0);
+    const plazaTopY = plazaFp.maxY + 0.15;
+    const plazaBottomLocal = plazaFp.minY - plazaTopY - 1.8;
+
+    const mGroup = new THREE.Group();
+    mGroup.position.set(0, plazaTopY, 0);
+    g.add(mGroup);
 
     const concretePbr = createConcretePBR();
     const cortenPbr = createCortenPBR();
@@ -672,14 +726,46 @@ export class LandmarksSystem {
       roughness: 0.2,
     });
 
-    // 1. Light architectural concrete Memory Plaza (Plac Pamięci) in front
-    const plaza = new THREE.Mesh(
-      new THREE.BoxGeometry(44, 0.65, 34),
-      concreteMat
+    // 1. Light architectural concrete Memory Plaza (Plac Pamięci) & retaining terrace (mur oporowy)
+    const plaza = createPlinthMesh(44, 26, 0.0, plazaBottomLocal, concreteMat);
+    plaza.position.x = 2.0;
+    plaza.position.z = 7.0;
+    mGroup.add(plaza);
+
+    // Subtle dark steel parapet coping along outer front terrace edges (center 8.4m open for grand stairs)
+    for (const seg of [
+      { cx: -11.1, w: 17.8 },
+      { cx: 15.1, w: 17.8 },
+    ]) {
+      const coping = new THREE.Mesh(new THREE.BoxGeometry(seg.w, 0.18, 0.28), darkSteelMat);
+      coping.position.set(seg.cx, 0.09, 19.9);
+      coping.castShadow = true;
+      mGroup.add(coping);
+    }
+
+    // Grand ceremonial concrete front staircase descending from Memory Plaza to hillside terrain
+    const frontGroundY = terrain.getHeightAt(x + 2.0, z + 24.5);
+    buildEntranceSteps(
+      mGroup,
+      2.0,
+      20.0,
+      8.4,
+      0.0,
+      frontGroundY - plazaTopY,
+      0,
+      1,
+      concreteMat,
+      concreteMat,
+      { terrain, originX: x, originY: plazaTopY, originZ: z }
     );
-    plaza.position.set(2.0, 0.32, 3.0);
-    plaza.receiveShadow = true;
-    g.add(plaza);
+    terrain.registerWalkablePad({
+      cx: x + 2.0,
+      cz: z + 7.0,
+      halfW: 21.8,
+      halfD: 12.8,
+      topY: plazaTopY,
+      rampMargin: 0.5,
+    });
 
     // 12 flush illuminated white plaques embedded in the concrete plaza (visible in ref_muzeum.jpg)
     const plazaTiles: [number, number][] = [
@@ -689,9 +775,22 @@ export class LandmarksSystem {
     ];
     for (const [tx, tz] of plazaTiles) {
       const tile = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.06, 0.45), this.memorialTileMat);
-      tile.position.set(tx, 0.66, tz);
-      g.add(tile);
+      tile.position.set(tx, 0.02, tz);
+      mGroup.add(tile);
     }
+
+    // Rear concrete foundation plinth under back half of Corten house (z = -17.8..-6.0)
+    const rearFp = sampleFootprint(terrain, x - 3.4, z - 12.0, 7.6, 6.0);
+    const rearPlinth = createPlinthMesh(
+      15.2,
+      11.8,
+      0.0,
+      Math.min(plazaBottomLocal, rearFp.minY - plazaTopY - 1.4),
+      concreteMat
+    );
+    rearPlinth.position.x = -3.4;
+    rearPlinth.position.z = -11.9;
+    mGroup.add(rearPlinth);
 
     // 2. Main Archetypal House Volume Clad ENTIRELY in Corten Steel (walls + flush gable roof, NO eaves!)
     const houseCenterX = -3.4;
@@ -731,7 +830,7 @@ export class LandmarksSystem {
       cBase += 3;
     };
 
-    const y0 = 0.62;
+    const y0 = 0.0;
     const yE = y0 + eaveH;
     const yR = y0 + ridgeH;
     const xL = houseCenterX - hw;
@@ -760,7 +859,7 @@ export class LandmarksSystem {
     const cortenBody = new THREE.Mesh(cortenBodyGeom, cortenMat);
     cortenBody.castShadow = true;
     cortenBody.receiveShadow = true;
-    g.add(cortenBody);
+    mGroup.add(cortenBody);
 
     // 3. Glazed "Gate" Entrance ("Brama") with vertical mullions & archival Ulma family photo inside
     const gateW = 5.4;
@@ -777,22 +876,22 @@ export class LandmarksSystem {
     photoBack.position.set(houseCenterX - 0.4, y0 + gateH * 0.5, zFront + 0.03);
     const gateGlass = new THREE.Mesh(new THREE.PlaneGeometry(gateW, gateH), glassMat);
     gateGlass.position.set(houseCenterX - 0.4, y0 + gateH * 0.5, zFront + 0.08);
-    g.add(photoBack, gateGlass);
+    mGroup.add(photoBack, gateGlass);
 
     // Vertical dark steel mullions across the glass portal
     for (let mx = -gateW * 0.5; mx <= gateW * 0.5 + 0.01; mx += gateW / 3) {
       const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.08, gateH, 0.12), darkSteelMat);
       mullion.position.set(houseCenterX - 0.4 + mx, y0 + gateH * 0.5, zFront + 0.08);
-      g.add(mullion);
+      mGroup.add(mullion);
     }
     const topFrame = new THREE.Mesh(new THREE.BoxGeometry(gateW + 0.1, 0.1, 0.12), darkSteelMat);
     topFrame.position.set(houseCenterX - 0.4, y0 + gateH, zFront + 0.08);
-    g.add(topFrame);
+    mGroup.add(topFrame);
 
     // Corten side doorway alcove frame right of the glass portal
     const alcoveFrame = new THREE.Mesh(new THREE.BoxGeometry(1.7, 3.8, 0.35), darkSteelMat);
     alcoveFrame.position.set(houseCenterX + 3.2, y0 + 1.9, zFront + 0.02);
-    g.add(alcoveFrame);
+    mGroup.add(alcoveFrame);
 
     // 4. Ascending Wedge Memory Wall Block (Ściana Pamięci) on the right side (ref_muzeum.jpg!)
     // Left face (facing plaza): dark speckled granite with long stepped horizontal memory strips
@@ -825,7 +924,7 @@ export class LandmarksSystem {
       const mesh = new THREE.Mesh(geom, mat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      g.add(mesh);
+      mGroup.add(mesh);
     };
 
     // Sloped granite Memory Wall facing left-front plaza
@@ -853,7 +952,7 @@ export class LandmarksSystem {
     wRoofGeom.computeVertexNormals();
     const wRoof = new THREE.Mesh(wRoofGeom, concreteMat);
     wRoof.receiveShadow = true;
-    g.add(wRoof);
+    mGroup.add(wRoof);
 
     // Stepped horizontal granite/steel memory strips along the sloped granite wall (as seen in ref_muzeum.jpg)
     const wallDx = wX1 - wX0;
@@ -875,7 +974,7 @@ export class LandmarksSystem {
       );
       strip.position.set(sx, sy, sz);
       strip.rotation.y = wallYaw;
-      g.add(strip);
+      mGroup.add(strip);
     }
 
     // Recessed entrance niche & louvers on front-right concrete facade + mast
@@ -892,7 +991,7 @@ export class LandmarksSystem {
     const mastPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 3.0, 6), concreteMat);
     mastPole.position.set(0.2, 7.6, -1.2);
     sideGroup.add(entryRecess, louverTop, louverBot, mastPole);
-    g.add(sideGroup);
+    mGroup.add(sideGroup);
 
     // Concrete exterior stairs + steel handrail ascending green grass berm on far right
     const grassBermMat = new THREE.MeshStandardMaterial({ color: 0x4c7c35, roughness: 0.92 });
@@ -913,19 +1012,39 @@ export class LandmarksSystem {
     bermGeom.computeVertexNormals();
     const berm = new THREE.Mesh(bermGeom, grassBermMat);
     berm.receiveShadow = true;
-    g.add(berm);
+    mGroup.add(berm);
+
+    // Solid side enclosure under berm so it integrates cleanly down to retaining base
+    const bermSideGeom = new THREE.BufferGeometry();
+    bermSideGeom.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(
+        [
+          21.5, plazaBottomLocal, 8.8,
+          21.5, plazaBottomLocal, -2.5,
+          21.5, y0 + 4.4, -2.5,
+          21.5, y0, 8.8,
+        ],
+        3
+      )
+    );
+    bermSideGeom.setIndex([0, 1, 2, 0, 2, 3]);
+    bermSideGeom.computeVertexNormals();
+    const bermSide = new THREE.Mesh(bermSideGeom, grassBermMat);
+    bermSide.receiveShadow = true;
+    mGroup.add(bermSide);
 
     for (let st = 0; st < 12; st++) {
       const step = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.34, 0.72), concreteMat);
       step.position.set(13.6, y0 + 0.17 + st * 0.34, 7.4 - st * 0.7);
       step.castShadow = true;
       step.receiveShadow = true;
-      g.add(step);
+      mGroup.add(step);
     }
     const railBar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.08, 9.6), darkSteelMat);
     railBar.position.set(14.6, y0 + 3.0, 3.4);
     railBar.rotation.x = 0.46;
-    g.add(railBar);
+    mGroup.add(railBar);
 
     const musSign = new THREE.Mesh(
       new THREE.PlaneGeometry(5.8, 1.0),
@@ -935,7 +1054,7 @@ export class LandmarksSystem {
       })
     );
     musSign.position.set(houseCenterX, yE + 0.4, zFront + 0.1);
-    g.add(musSign);
+    mGroup.add(musSign);
 
     this.group.add(g);
     collision.addRect(x + houseCenterX, z - 5.5, 8.0, 12.2);
@@ -944,12 +1063,12 @@ export class LandmarksSystem {
 
   private buildMemorialOrchard(
     x: number,
-    y: number,
     z: number,
+    terrain: TerrainSystem,
     collision: CollisionGrid
   ): void {
     const g = new THREE.Group();
-    g.position.set(x, y - 0.3, z);
+    g.position.set(x, 0, z);
 
     const graniteMat = new THREE.MeshStandardMaterial({ color: 0x575b61, roughness: 0.6 });
     const bronzeMat = new THREE.MeshStandardMaterial({
@@ -959,26 +1078,62 @@ export class LandmarksSystem {
     });
     const pathMat = new THREE.MeshStandardMaterial({ color: 0xa49b8d, roughness: 0.9 });
 
-    const path1 = new THREE.Mesh(new THREE.BoxGeometry(28, 0.14, 2.6), pathMat);
-    path1.position.y = 0.25;
-    path1.receiveShadow = true;
-    const path2 = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 28), pathMat);
-    path2.position.y = 0.25;
-    path2.receiveShadow = true;
+    // Terrain-conforming cross paths following the orchard hillside
+    const path1 = buildTerrainConformingPath(
+      terrain,
+      x - 14,
+      z,
+      x + 14,
+      z,
+      2.6,
+      pathMat,
+      0.09,
+      0.55,
+      2.0,
+      x,
+      z
+    );
+    const path2 = buildTerrainConformingPath(
+      terrain,
+      x,
+      z - 14,
+      x,
+      z + 14,
+      2.6,
+      pathMat,
+      0.09,
+      0.55,
+      2.0,
+      x,
+      z
+    );
     g.add(path1, path2);
 
-    const step1 = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.6, 9.2), graniteMat);
-    step1.position.y = 0.35;
+    // Central granite monument on a level retaining pedestal
+    const monFp = sampleFootprint(terrain, x, z, 4.7, 4.7);
+    const monTopY = monFp.maxY + 0.15;
+    const monGroup = new THREE.Group();
+    monGroup.position.set(0, monTopY, 0);
+    const step1 = createPlinthMesh(9.2, 9.2, 0.0, monFp.minY - monTopY - 1.2, graniteMat);
     const step2 = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.6, 6.6), graniteMat);
-    step2.position.y = 0.95;
-    g.add(step1, step2);
+    step2.position.y = 0.3;
+    monGroup.add(step1, step2);
+
+    terrain.registerWalkablePad({
+      cx: x,
+      cz: z,
+      halfW: 4.6,
+      halfD: 4.6,
+      topY: monTopY,
+      rampMargin: 1.8,
+    });
 
     const obelisk = new THREE.Mesh(
       new THREE.CylinderGeometry(0.45, 0.98, 5.8, 4),
       graniteMat
     );
     obelisk.rotation.y = Math.PI / 4;
-    obelisk.position.set(0, 4.0, -1.2);
+    obelisk.position.set(0, 3.35, -1.2);
     obelisk.castShadow = true;
     const plaque = new THREE.Mesh(
       new THREE.PlaneGeometry(1.5, 1.1),
@@ -987,8 +1142,8 @@ export class LandmarksSystem {
         roughness: 0.4,
       })
     );
-    plaque.position.set(0, 2.3, -0.45);
-    g.add(obelisk, plaque);
+    plaque.position.set(0, 1.65, -0.45);
+    monGroup.add(obelisk, plaque);
 
     for (let i = 0; i < 9; i++) {
       const col = (i % 5) - 2;
@@ -997,10 +1152,11 @@ export class LandmarksSystem {
         new THREE.CylinderGeometry(0.22, 0.14, 0.58, 12),
         bronzeMat
       );
-      urn.position.set(col * 0.88, 1.54, 0.8 + row * 0.98);
+      urn.position.set(col * 0.88, 0.89, 0.8 + row * 0.98);
       urn.castShadow = true;
-      g.add(urn);
+      monGroup.add(urn);
     }
+    g.add(monGroup);
 
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c422c, roughness: 0.9 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x67944a, roughness: 0.8 });
@@ -1017,20 +1173,25 @@ export class LandmarksSystem {
     ];
     treeCoords.forEach(([sx, sz], idx) => {
       if (idx < 4) {
-        const tablet = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.85, 0.7), graniteMat);
-        tablet.position.set(sx * 0.65, 0.6, sz * 0.65);
+        const tx = sx * 0.65;
+        const tz = sz * 0.65;
+        const tabY = terrain.getHeightAt(x + tx, z + tz);
+        const tablet = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.45, 0.7), graniteMat);
+        tablet.position.set(tx, tabY + 0.175, tz);
+        tablet.castShadow = true;
         g.add(tablet);
       }
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 1.8, 7), trunkMat);
-      trunk.position.set(sx, 1.0, sz);
+      const ty = terrain.getHeightAt(x + sx, z + sz);
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 2.2, 7), trunkMat);
+      trunk.position.set(sx, ty + 0.7, sz);
       const c1 = new THREE.Mesh(
         new THREE.SphereGeometry(1.25, 9, 7),
         idx % 3 === 0 ? blossomMat : leafMat
       );
-      c1.position.set(sx, 2.55, sz);
+      c1.position.set(sx, ty + 2.45, sz);
       c1.castShadow = true;
       const c2 = new THREE.Mesh(new THREE.SphereGeometry(0.95, 8, 6), leafMat);
-      c2.position.set(sx + 0.6, 2.35, sz + 0.35);
+      c2.position.set(sx + 0.6, ty + 2.25, sz + 0.35);
       g.add(trunk, c1, c2);
     });
 
@@ -1040,12 +1201,12 @@ export class LandmarksSystem {
 
   private buildSkansen(
     x: number,
-    y: number,
     z: number,
+    terrain: TerrainSystem,
     collision: CollisionGrid
   ): void {
     const g = new THREE.Group();
-    g.position.set(x, y - 0.5, z);
+    g.position.set(x, 0, z);
 
     const timberPbr = createStuccoPBR('#ebeae3', true, false);
     const plainTimberPbr = createStuccoPBR('#563a25', true, false);
@@ -1099,12 +1260,18 @@ export class LandmarksSystem {
       roughness: 0.25,
     });
 
-    // 0. Arched Wooden Entrance Gate (Brama Skansenu)
+    // 0. Arched Wooden Entrance Gate (Brama Skansenu) snapped to terrain
+    const gLeftY = terrain.getHeightAt(x - 2.4, z + 15.6);
+    const gRightY = terrain.getHeightAt(x + 2.4, z + 15.6);
+    const gateTopY = Math.max(gLeftY, gRightY);
+    const gateMinY = Math.min(gLeftY, gRightY);
     const gate = new THREE.Group();
-    gate.position.set(0, 0.4, 15.6);
+    gate.position.set(0, gateTopY, 15.6);
     for (const gx of [-2.4, 2.4]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 3.2, 8), postWoodMat);
-      post.position.set(gx, 1.5, 0);
+      const postBottom = gateMinY - gateTopY - 0.8;
+      const postH = 3.1 - postBottom;
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, postH, 8), postWoodMat);
+      post.position.set(gx, postBottom + postH * 0.5, 0);
       post.castShadow = true;
       gate.add(post);
     }
@@ -1122,53 +1289,67 @@ export class LandmarksSystem {
     gate.add(gateRoof, gateSign);
     g.add(gate);
 
-    // 1. Chałupa Kmieca (1874)
+    // 1. Chałupa Kmieca (1874) anchored to its own terrain footprint
+    const cotWX = x - 8;
+    const cotWZ = z - 4;
+    const cotFp = sampleFootprint(terrain, cotWX, cotWZ, 7.1, 4.1);
+    const cottageY = cotFp.maxY + 0.12;
     const cottage = new THREE.Group();
-    cottage.position.set(-8, 0, -4);
+    cottage.position.set(-8, cottageY, -4);
 
-    const foundation = new THREE.Mesh(new THREE.BoxGeometry(13.9, 0.65, 7.9), podmurMat);
-    foundation.position.y = 0.55;
+    const foundation = createPlinthMesh(13.9, 7.9, 0.0, cotFp.minY - cottageY - 1.2, podmurMat);
     const baseWall = new THREE.Mesh(new THREE.BoxGeometry(13.6, 3.0, 7.6), darkLogMat);
-    baseWall.position.y = 2.2;
+    baseWall.position.y = 1.33;
     baseWall.castShadow = true;
     baseWall.receiveShadow = true;
     cottage.add(foundation, baseWall);
 
     const izba = new THREE.Mesh(new THREE.BoxGeometry(6.4, 2.9, 7.72), whiteLimeMat);
-    izba.position.set(-3.4, 2.2, 0);
+    izba.position.set(-3.4, 1.33, 0);
     const siwka = new THREE.Mesh(new THREE.BoxGeometry(6.44, 0.45, 7.76), blueTrimMat);
-    siwka.position.set(-3.4, 0.95, 0);
+    siwka.position.set(-3.4, 0.08, 0);
     cottage.add(izba, siwka);
 
     const flowerMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.8 });
     for (const wx of [-4.8, -2.0]) {
       const win = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.15, 7.82), warmWindowFrameMat);
-      win.position.set(wx, 2.25, 0);
+      win.position.set(wx, 1.38, 0);
       const glass = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.85, 7.86), this.cottageGlowMat);
-      glass.position.set(wx, 2.25, 0);
+      glass.position.set(wx, 1.38, 0);
       const fbox = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.25, 0.3), postWoodMat);
-      fbox.position.set(wx, 1.55, 4.02);
+      fbox.position.set(wx, 0.68, 4.02);
       const flowers = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.2, 0.24), flowerMat);
-      flowers.position.set(wx, 1.72, 4.02);
+      flowers.position.set(wx, 0.85, 4.02);
       cottage.add(win, glass, fbox, flowers);
     }
 
     const cDoor = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.1, 0.16), postWoodMat);
-    cDoor.position.set(1.8, 1.75, 3.82);
+    cDoor.position.set(1.8, 0.88, 3.82);
+    const cDoorGround = terrain.getHeightAt(cotWX + 1.8, cotWZ + 4.8);
+    if (cottageY - cDoorGround > 0.22) {
+      buildEntranceSteps(cottage, 1.8, 3.88, 1.5, 0.0, cDoorGround - cottageY, 0, 1, podmurMat);
+    }
     // Rustic split-log bench on stump feet beneath front windows (ref_skansen.jpg)
+    const benchGroundLocal = terrain.getHeightAt(cotWX - 3.4, cotWZ + 4.15) - cottageY;
+    const benchTopLocal = Math.max(0.18, benchGroundLocal + 0.55);
     const cBench = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.22, 0.48), postWoodMat);
-    cBench.position.set(-3.4, 0.95, 4.15);
+    cBench.position.set(-3.4, benchTopLocal, 4.15);
     for (const bx of [-4.6, -2.2]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.45, 7), postWoodMat);
-      leg.position.set(bx, 0.65, 4.15);
+      const legBottom = terrain.getHeightAt(cotWX + bx, cotWZ + 4.15) - cottageY - 0.35;
+      const legH = Math.max(0.45, benchTopLocal - legBottom);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, legH, 7), postWoodMat);
+      leg.position.set(bx, legBottom + legH * 0.5, 4.15);
       cottage.add(leg);
     }
     cottage.add(cDoor, cBench);
 
     for (const px of [-6.5, -3.2, 0.1, 3.4, 6.5]) {
       for (const pz of [-4.3, 4.3]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 3.5, 8), postWoodMat);
-        post.position.set(px, 2.2, pz);
+        const postBottom = terrain.getHeightAt(cotWX + px, cotWZ + pz) - cottageY - 0.5;
+        const postTop = 3.08;
+        const postH = Math.max(2.0, postTop - postBottom);
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, postH, 8), postWoodMat);
+        post.position.set(px, postBottom + postH * 0.5, pz);
         post.castShadow = true;
         cottage.add(post);
       }
@@ -1176,12 +1357,12 @@ export class LandmarksSystem {
 
     const cottageRoof = makeGableRoofMesh(15.4, 9.8, 3.9, thatchMat);
     cottageRoof.rotation.y = Math.PI / 2;
-    cottageRoof.position.set(0, 3.65, 0);
+    cottageRoof.position.set(0, 2.78, 0);
     // Crossed wooden ridge pegs (koźliny) along thatch ridge (ref_skansen.jpg)
     for (let kx = -6.0; kx <= 6.0; kx += 2.0) {
       for (const rotZ of [-0.45, 0.45]) {
         const peg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.08), postWoodMat);
-        peg.position.set(kx, 7.65, 0);
+        peg.position.set(kx, 6.78, 0);
         peg.rotation.x = rotZ;
         cottage.add(peg);
       }
@@ -1197,41 +1378,49 @@ export class LandmarksSystem {
     for (const side of [-1, 1]) {
       const gable = new THREE.Mesh(gableGeom, postWoodMat);
       gable.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      gable.position.set(side * 6.82, 3.65, 0);
+      gable.position.set(side * 6.82, 2.78, 0);
       cottage.add(gable);
     }
 
     const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.6, 0.95), brickChimneyMat);
-    chimney.position.set(-1.5, 7.3, 0);
+    chimney.position.set(-1.5, 6.43, 0);
     cottage.add(chimney);
 
-    // Traditional whitewashed tree trunks flanking cottage yard (ref_skansen.jpg)
+    // Traditional whitewashed tree trunks flanking cottage yard snapped to terrain (ref_skansen.jpg)
     const canopyGreen = new THREE.MeshStandardMaterial({ color: 0x4b7734, roughness: 0.88 });
     for (const tx of [-16.5, 0.2]) {
-      const wTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 2.0, 8), whiteLimeMat);
-      wTrunk.position.set(tx, 1.3, 2.5);
+      const ty = terrain.getHeightAt(x + tx, z + 2.5);
+      const wTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 2.4, 8), whiteLimeMat);
+      wTrunk.position.set(tx, ty + 0.8, 2.5);
       const uTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 2.2, 8), postWoodMat);
-      uTrunk.position.set(tx, 3.3, 2.5);
+      uTrunk.position.set(tx, ty + 2.9, 2.5);
       const crown = new THREE.Mesh(new THREE.SphereGeometry(2.1, 8, 7), canopyGreen);
-      crown.position.set(tx, 5.2, 2.5);
+      crown.position.set(tx, ty + 4.8, 2.5);
       crown.castShadow = true;
       g.add(wTrunk, uTrunk, crown);
     }
 
     g.add(cottage);
-    collision.addRect(x - 8, z - 4, 7.4, 4.5);
+    collision.addRect(cotWX, cotWZ, 7.4, 4.5);
 
-    // 2. Wiatrak Koźlak (1946) — kozioł, balcony, stairs, dyszel with wheel & 7-rung lattice sails
+    // 2. Wiatrak Koźlak (1946) — stone pad, kozioł, balcony, stairs, dyszel & lattice sails
+    const millWX = x + 12.5;
+    const millWZ = z - 2;
+    const millFp = sampleFootprint(terrain, millWX, millWZ, 2.5, 2.8);
+    const millY = millFp.maxY + 0.08;
     const mill = new THREE.Group();
-    mill.position.set(12.5, 0, -2);
+    mill.position.set(12.5, millY, -2);
+
+    const millPad = createPlinthMesh(3.6, 3.6, 0.0, millFp.minY - millY - 1.2, podmurMat);
+    mill.add(millPad);
 
     const sztandar = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.42, 3.0, 8), postWoodMat);
-    sztandar.position.y = 1.6;
+    sztandar.position.y = 1.5;
     mill.add(sztandar);
     for (const sx of [-1.2, 1.2]) {
       for (const sz of [-1.2, 1.2]) {
         const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 2.8, 6), postWoodMat);
-        strut.position.set(sx * 0.65, 1.35, sz * 0.65);
+        strut.position.set(sx * 0.65, 1.25, sz * 0.65);
         strut.rotation.z = sx > 0 ? 0.42 : -0.42;
         strut.rotation.x = sz > 0 ? -0.42 : 0.42;
         mill.add(strut);
@@ -1239,31 +1428,32 @@ export class LandmarksSystem {
     }
 
     const millBody = new THREE.Mesh(new THREE.BoxGeometry(4.6, 6.2, 5.4), plainLogMat);
-    millBody.position.y = 5.4;
+    millBody.position.y = 5.3;
     millBody.castShadow = true;
     mill.add(millBody);
 
     const balcony = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.18, 1.5), postWoodMat);
-    balcony.position.set(0, 3.1, -3.4);
+    balcony.position.set(0, 3.0, -3.4);
     const stairs = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.2, 3.8), postWoodMat);
     stairs.rotation.x = -0.68;
-    stairs.position.set(0, 1.8, -4.9);
+    stairs.position.set(0, 1.7, -4.9);
     mill.add(balcony, stairs);
 
     const millRoof = makeGableRoofMesh(6.2, 5.4, 2.4, thatchMat);
-    millRoof.position.set(0, 8.45, 0);
+    millRoof.position.set(0, 8.35, 0);
     mill.add(millRoof);
 
+    const wheelGroundLocal = terrain.getHeightAt(millWX, millWZ - 8.3) - millY;
     const dyszel = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 7.6, 6), postWoodMat);
     dyszel.rotation.x = Math.PI / 2.55;
-    dyszel.position.set(0, 2.3, -5.2);
+    dyszel.position.set(0, 2.2, -5.2);
     const dWheel = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.06, 6, 12), postWoodMat);
     dWheel.rotation.y = Math.PI / 2;
-    dWheel.position.set(0, 0.85, -8.3);
+    dWheel.position.set(0, wheelGroundLocal + 0.45, -8.3);
     mill.add(dyszel, dWheel);
 
     const sailHub = new THREE.Group();
-    sailHub.position.set(0, 6.8, 2.95);
+    sailHub.position.set(0, 6.7, 2.95);
     const sailClothMat = new THREE.MeshStandardMaterial({
       color: 0xdccbb0,
       roughness: 0.9,
@@ -1290,51 +1480,63 @@ export class LandmarksSystem {
     this.windmillSails = sailHub;
 
     g.add(mill);
-    collision.addRect(x + 12.5, z - 2, 2.9, 3.1);
+    collision.addRect(millWX, millWZ, 2.9, 3.1);
 
-    // 3. Dedicated Kuźnia zrębowa (Blacksmith Forge) with anvil & hearth chimney
+    // 3. Dedicated Kuźnia zrębowa (Blacksmith Forge) with stone plinth, anvil & hearth chimney
+    const forgeWX = x + 11.5;
+    const forgeWZ = z + 9.5;
+    const forgeFp = sampleFootprint(terrain, forgeWX, forgeWZ, 3.5, 2.8);
+    const forgeY = forgeFp.maxY + 0.1;
     const forge = new THREE.Group();
-    forge.position.set(11.5, 0, 9.5);
+    forge.position.set(11.5, forgeY, 9.5);
+    const forgePlinth = createPlinthMesh(7.0, 5.6, 0.0, forgeFp.minY - forgeY - 1.2, podmurMat);
     const forgeBody = new THREE.Mesh(new THREE.BoxGeometry(6.8, 3.1, 5.4), plainLogMat);
-    forgeBody.position.y = 1.9;
+    forgeBody.position.y = 1.55;
     forgeBody.castShadow = true;
     const forgeRoof = makeGableRoofMesh(7.6, 6.6, 2.5, thatchMat);
     forgeRoof.rotation.y = Math.PI / 2;
-    forgeRoof.position.y = 3.45;
+    forgeRoof.position.y = 3.1;
     const forgeChimney = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.0, 0.9), podmurMat);
-    forgeChimney.position.set(1.8, 5.4, 0.8);
-    const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.75, 8), postWoodMat);
-    stump.position.set(-2.5, 0.7, -3.5);
+    forgeChimney.position.set(1.8, 5.05, 0.8);
+    const anvilGroundLocal = terrain.getHeightAt(forgeWX - 2.5, forgeWZ - 3.5) - forgeY;
+    const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 1.1, 8), postWoodMat);
+    stump.position.set(-2.5, anvilGroundLocal + 0.2, -3.5);
     const anvil = new THREE.Mesh(
       new THREE.BoxGeometry(0.55, 0.28, 0.25),
       new THREE.MeshStandardMaterial({ color: 0x262a2e, metalness: 0.75, roughness: 0.35 })
     );
-    anvil.position.set(-2.5, 1.2, -3.5);
-    forge.add(forgeBody, forgeRoof, forgeChimney, stump, anvil);
+    anvil.position.set(-2.5, anvilGroundLocal + 0.88, -3.5);
+    forge.add(forgePlinth, forgeBody, forgeRoof, forgeChimney, stump, anvil);
     g.add(forge);
-    collision.addRect(x + 11.5, z + 9.5, 3.6, 2.9);
+    collision.addRect(forgeWX, forgeWZ, 3.6, 2.9);
 
     // 4. Spichlerz (Sołek) near Chałupa
+    const solekWX = x + 3.2;
+    const solekWZ = z - 5.5;
+    const solekFp = sampleFootprint(terrain, solekWX, solekWZ, 2.2, 1.9);
+    const solekY = solekFp.maxY + 0.1;
     const solek = new THREE.Group();
-    solek.position.set(3.2, 0, -5.5);
+    solek.position.set(3.2, solekY, -5.5);
+    const solekPlinth = createPlinthMesh(4.4, 3.8, 0.0, solekFp.minY - solekY - 1.2, podmurMat);
     const solekBody = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.6, 3.6), plainLogMat);
-    solekBody.position.y = 1.7;
+    solekBody.position.y = 1.3;
     solekBody.castShadow = true;
     const solekRoof = makeGableRoofMesh(4.8, 4.2, 1.8, thatchMat);
     solekRoof.rotation.y = Math.PI / 2;
-    solekRoof.position.y = 3.0;
-    solek.add(solekBody, solekRoof);
+    solekRoof.position.y = 2.6;
+    solek.add(solekPlinth, solekBody, solekRoof);
     g.add(solek);
-    collision.addRect(x + 3.2, z - 5.5, 2.3, 2.0);
+    collision.addRect(solekWX, solekWZ, 2.3, 2.0);
 
-    // 5. Studnia z żurawiem
+    // 5. Studnia z żurawiem snapped to terrain
+    const wellY = terrain.getHeightAt(x + 2.4, z + 2.6);
     const well = new THREE.Group();
-    well.position.set(2.4, 0.4, 2.6);
-    const wellBox = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.1, 1.7), plainLogMat);
-    wellBox.position.y = 0.55;
+    well.position.set(2.4, wellY, 2.6);
+    const wellBox = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.6, 1.7), plainLogMat);
+    wellBox.position.y = 0.3;
     wellBox.castShadow = true;
-    const sweepPost = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 3.2, 6), postWoodMat);
-    sweepPost.position.set(1.8, 1.6, 0);
+    const sweepPost = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 3.7, 6), postWoodMat);
+    sweepPost.position.set(1.8, 1.35, 0);
     const sweepArm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, 5.2, 6), postWoodMat);
     sweepArm.rotation.z = Math.PI / 2.35;
     sweepArm.position.set(0.8, 3.2, 0);
@@ -1343,9 +1545,10 @@ export class LandmarksSystem {
     well.add(wellBox, sweepPost, sweepArm, bucketRope);
     g.add(well);
 
-    // 6. Wóz drabiniasty & Ul kłodowy
+    // 6. Wóz drabiniasty & Ul kłodowy snapped to terrain
+    const cartY = terrain.getHeightAt(x + 2.5, z + 9.0);
     const cart = new THREE.Group();
-    cart.position.set(2.5, 0.5, 9.0);
+    cart.position.set(2.5, cartY, 9.0);
     cart.rotation.y = 0.35;
     const cartBed = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.25, 3.2), postWoodMat);
     cartBed.position.y = 0.72;
@@ -1358,51 +1561,61 @@ export class LandmarksSystem {
       for (const wz of [-1.05, 1.05]) {
         const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.06, 6, 14), postWoodMat);
         wheel.rotation.y = Math.PI / 2;
-        wheel.position.set(side * 1.12, 0.48, wz);
+        wheel.position.set(side * 1.12, 0.45, wz);
         cart.add(wheel);
       }
     }
     g.add(cart);
 
-    const hive = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 1.25, 8), postWoodMat);
-    hive.position.set(-12.5, 1.0, 3.0);
+    const hiveY = terrain.getHeightAt(x - 12.5, z + 3.0);
+    const hive = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 1.55, 8), postWoodMat);
+    hive.position.set(-12.5, hiveY + 0.48, 3.0);
     const hiveCap = new THREE.Mesh(new THREE.ConeGeometry(0.48, 0.45, 6), thatchMat);
-    hiveCap.position.set(-12.5, 1.85, 3.0);
+    hiveCap.position.set(-12.5, hiveY + 1.48, 3.0);
     g.add(hive, hiveCap);
 
-    // 7. Bocianie gniazdo
-    const storkPole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 7.6, 7), postWoodMat);
-    storkPole.position.set(-14.5, 3.9, 7.0);
+    // 7. Bocianie gniazdo snapped to terrain
+    const storkY = terrain.getHeightAt(x - 14.5, z + 7.0);
+    const storkPole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 8.2, 7), postWoodMat);
+    storkPole.position.set(-14.5, storkY + 3.5, 7.0);
     storkPole.castShadow = true;
     const nest = new THREE.Mesh(
       new THREE.CylinderGeometry(0.85, 0.55, 0.55, 10),
       new THREE.MeshStandardMaterial({ color: 0x62482c, roughness: 0.95 })
     );
-    nest.position.set(-14.5, 7.8, 7.0);
+    nest.position.set(-14.5, storkY + 7.65, 7.0);
     const storkBody = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.13, 0.24, 4, 8),
       whiteLimeMat
     );
     storkBody.rotation.x = Math.PI / 3;
-    storkBody.position.set(-14.5, 8.35, 7.0);
+    storkBody.position.set(-14.5, storkY + 8.2, 7.0);
     const storkBeak = new THREE.Mesh(
       new THREE.ConeGeometry(0.04, 0.28, 5),
       new THREE.MeshStandardMaterial({ color: 0xd9381e })
     );
     storkBeak.rotation.x = Math.PI / 2;
-    storkBeak.position.set(-14.5, 8.55, 7.35);
+    storkBeak.position.set(-14.5, storkY + 8.4, 7.35);
     g.add(storkPole, nest, storkBody, storkBeak);
 
-    // 8. Thatched Stodoła (Barn) with closed gables & double plank doors
+    // 8. Thatched Stodoła (Barn) independently seated with stone plinth
+    const barnWX = x - 3.5;
+    const barnWZ = z + 10;
+    const barnFp = sampleFootprint(terrain, barnWX, barnWZ, 5.4, 3.2);
+    const barnY = barnFp.maxY + 0.1;
+    const barnGroup = new THREE.Group();
+    barnGroup.position.set(-3.5, barnY, 10);
+
+    const barnPlinth = createPlinthMesh(10.7, 6.4, 0.0, barnFp.minY - barnY - 1.2, podmurMat);
     const barn = new THREE.Mesh(new THREE.BoxGeometry(10.5, 3.4, 6.2), plainLogMat);
-    barn.position.set(-3.5, 2.1, 10);
+    barn.position.set(0, 1.7, 0);
     barn.castShadow = true;
     const barnDoor = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.7, 0.16), postWoodMat);
-    barnDoor.position.set(-3.5, 1.8, 6.86);
+    barnDoor.position.set(0, 1.35, -3.14);
     const barnRoof = makeGableRoofMesh(11.4, 7.2, 3.1, thatchMat);
     barnRoof.rotation.y = Math.PI / 2;
-    barnRoof.position.set(-3.5, 3.75, 10);
-    g.add(barn, barnDoor, barnRoof);
+    barnRoof.position.set(0, 3.35, 0);
+    barnGroup.add(barnPlinth, barn, barnDoor, barnRoof);
 
     const barnGableShape = new THREE.Shape();
     barnGableShape.moveTo(-3.1, 0);
@@ -1413,38 +1626,55 @@ export class LandmarksSystem {
     for (const side of [-1, 1]) {
       const bg = new THREE.Mesh(barnGableGeom, plainLogMat);
       bg.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      bg.position.set(-3.5 + side * 5.25, 3.75, 10);
-      g.add(bg);
+      bg.position.set(side * 5.25, 3.35, 0);
+      barnGroup.add(bg);
     }
-    collision.addRect(x - 3.5, z + 10, 5.5, 3.4);
+    g.add(barnGroup);
+    collision.addRect(barnWX, barnWZ, 5.5, 3.4);
 
-    // Rustic timber fence framing Skansen yard
-    for (let fx = -16; fx <= 18; fx += 3.5) {
-      if (Math.abs(fx) < 2.6) continue;
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 1.35, 6), postWoodMat);
-      post.position.set(fx, 0.9, 15.5);
-      g.add(post);
-    }
-    for (const seg of [
-      [-9.4, 13.2],
-      [10.4, 15.2],
-    ]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(seg[1], 0.12, 0.12), postWoodMat);
-      rail.position.set(seg[0], 1.25, 15.5);
-      g.add(rail);
-    }
+    // Terrain-conforming rustic timber fence framing Skansen yard
+    g.add(
+      buildTerrainConformingRailFence(
+        terrain,
+        x - 16,
+        z + 15.5,
+        x - 2.8,
+        z + 15.5,
+        1.2,
+        3.3,
+        [0.55, 1.0],
+        postWoodMat,
+        x,
+        z
+      )
+    );
+    g.add(
+      buildTerrainConformingRailFence(
+        terrain,
+        x + 2.8,
+        z + 15.5,
+        x + 18,
+        z + 15.5,
+        1.2,
+        3.3,
+        [0.55, 1.0],
+        postWoodMat,
+        x,
+        z
+      )
+    );
 
     this.group.add(g);
   }
 
   private buildCemetery(
     x: number,
-    y: number,
     z: number,
+    terrain: TerrainSystem,
     collision: CollisionGrid
   ): void {
     const g = new THREE.Group();
-    g.position.set(x, y - 0.3, z);
+    g.position.set(x, 0, z);
 
     const stonePbr = createStoneWallPBR();
     const stoneMat = new THREE.MeshStandardMaterial({
@@ -1461,44 +1691,65 @@ export class LandmarksSystem {
       roughness: 0.3,
     });
 
-    const crossBase = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.8, 1.7), stoneMat);
-    crossBase.position.y = 0.4;
+    const cy = terrain.getHeightAt(x, z);
+    const crossBase = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.6, 1.7), stoneMat);
+    crossBase.position.y = cy;
     const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.32, 4.6, 0.32), stoneMat);
-    crossV.position.y = 2.9;
+    crossV.position.y = cy + 2.6;
     const crossH = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.28, 0.28), stoneMat);
-    crossH.position.y = 4.0;
+    crossH.position.y = cy + 3.7;
     crossV.castShadow = true;
     g.add(crossBase, crossV, crossH);
 
-    const ulmaTomb = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.72, 3.7), darkMarbleMat);
-    ulmaTomb.position.set(4.5, 0.52, 2.0);
+    // Ulma Tomb with tailored dark marble plinth seated solidly on slope
+    const uFp = sampleFootprint(terrain, x + 4.5, z + 2.0, 1.4, 1.9);
+    const uTopY = uFp.maxY + 0.72;
+    const uBaseH = Math.max(0.8, uTopY - (uFp.minY - 0.9));
+    const ulmaTomb = new THREE.Mesh(new THREE.BoxGeometry(2.7, uBaseH, 3.7), darkMarbleMat);
+    ulmaTomb.position.set(4.5, uTopY - uBaseH * 0.5, 2.0);
     ulmaTomb.castShadow = true;
+    ulmaTomb.receiveShadow = true;
     const ulmaStele = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.8, 0.35), darkMarbleMat);
-    ulmaStele.position.set(4.5, 1.45, 0.3);
+    ulmaStele.position.set(4.5, uTopY + 0.9, 0.3);
     g.add(ulmaTomb, ulmaStele);
 
     for (const cx of [3.7, 4.5, 5.3]) {
       const znicz = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.24, 6), this.candleMat);
-      znicz.position.set(cx, 1.0, 2.9);
+      znicz.position.set(cx, uTopY + 0.12, 2.9);
       g.add(znicz);
     }
 
+    // Terrain-conforming stone perimeter walls
     for (const wz of [-12.5, 12.5]) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(24, 1.1, 0.45), stoneMat);
-      wall.position.set(0, 0.6, wz);
-      wall.castShadow = true;
+      const wall = buildTerrainConformingWall(
+        terrain,
+        x - 12,
+        z + wz,
+        x + 12,
+        z + wz,
+        1.15,
+        0.45,
+        stoneMat,
+        2.4,
+        0.8,
+        x,
+        z
+      );
       g.add(wall);
     }
 
+    // Individual tombstones snapped to exact hillside height
     for (let rx = -9; rx <= 9; rx += 4.5) {
       for (let rz = -8; rz <= 8; rz += 4) {
         if (Math.abs(rx) < 3 && Math.abs(rz) < 3) continue;
         if (Math.abs(rx - 4.5) < 2.6 && Math.abs(rz - 2) < 2.6) continue;
-        const tomb = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.55, 1.95), stoneMat);
-        tomb.position.set(rx, 0.4, rz);
+        const ty = terrain.getHeightAt(x + rx, z + rz);
+        const tomb = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.15, 1.95), stoneMat);
+        tomb.position.set(rx, ty - 0.025, rz);
         tomb.castShadow = true;
+        tomb.receiveShadow = true;
         const headstone = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.9, 0.2), stoneMat);
-        headstone.position.set(rx, 0.85, rz - 0.8);
+        headstone.position.set(rx, ty + 0.95, rz - 0.8);
         g.add(tomb, headstone);
       }
     }
@@ -1539,24 +1790,24 @@ export class LandmarksSystem {
       const sy = terrain.getHeightAt(sx, sz);
 
       const sg = new THREE.Group();
-      sg.position.set(sx, sy - 0.1, sz);
+      sg.position.set(sx, sy, sz);
 
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 1.1), limeMat);
-      plinth.position.y = 0.45;
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.4, 1.1), limeMat);
+      plinth.position.y = 0.1;
       plinth.castShadow = true;
       const body = new THREE.Mesh(new THREE.BoxGeometry(0.88, 1.35, 0.88), limeMat);
-      body.position.y = 1.55;
+      body.position.y = 1.45;
       body.castShadow = true;
       const niche = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.15), nicheMat);
-      niche.position.set(0, 1.58, 0.42);
+      niche.position.set(0, 1.48, 0.42);
       const roof = new THREE.Mesh(new THREE.ConeGeometry(0.82, 0.65, 4), roofMat);
       roof.rotation.y = Math.PI / 4;
-      roof.position.y = 2.52;
+      roof.position.y = 2.42;
       roof.castShadow = true;
       const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.48, 0.05), ironMat);
-      crossV.position.y = 3.04;
+      crossV.position.y = 2.94;
       const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.05), ironMat);
-      crossH.position.y = 3.12;
+      crossH.position.y = 3.02;
 
       sg.add(plinth, body, niche, roof, crossV, crossH);
       this.group.add(sg);
