@@ -164,7 +164,7 @@ function pushQuad(
 
 function buildBuildingGeometry(
   b: BuildingData,
-  baseY: number,
+  groundY: number,
   idx: number
 ): {
   walls: THREE.BufferGeometry;
@@ -175,7 +175,8 @@ function buildBuildingGeometry(
   isFlat: boolean;
 } {
   const poly = b.p;
-  const eaveY = baseY + 1.2 + b.h;
+  const eaveY = groundY + b.h;
+  const baseY = groundY - 3.6;
   const levels = Math.max(1, Math.min(3, b.lv ?? (b.h >= 6.2 ? 2 : 1)));
 
   // Ensure consistent CCW winding
@@ -278,9 +279,21 @@ function buildBuildingGeometry(
     const uScale = Math.max(0.5, segLen / 8.5);
     const vScale = 1.0;
 
+    // Lower buried foundation skirt (uses stone plinth band v=0..0.08 so windows never stretch!)
     wallPos.push(
       ax, baseY, az,
       bx, baseY, bz,
+      bx, groundY, bz,
+      ax, groundY, az
+    );
+    wallUv.push(0, 0, uScale, 0, uScale, 0.08, 0, 0.08);
+    wallIdx.push(vBase, vBase + 1, vBase + 2, vBase, vBase + 2, vBase + 3);
+    vBase += 4;
+
+    // Main facade walls cleanly above downhill ground
+    wallPos.push(
+      ax, groundY, az,
+      bx, groundY, bz,
       bx, wallTopY, bz,
       ax, wallTopY, az
     );
@@ -698,7 +711,6 @@ export class BuildingsSystem {
       }
       cx /= b.p.length;
       cz /= b.p.length;
-      const baseY = minGroundY - 1.2;
 
       // Skip procedural walls/roof when real triangulated LoD2 mesh is loaded for this building
       if (hasLod2Mesh && b.lod2 === 1) {
@@ -713,7 +725,7 @@ export class BuildingsSystem {
         return;
       }
 
-      const { walls, roof, ridge, chimney, levels, isFlat } = buildBuildingGeometry(b, baseY, idx);
+      const { walls, roof, ridge, chimney, levels, isFlat } = buildBuildingGeometry(b, minGroundY, idx);
 
       const isOutbuilding =
         b.t === 'outbuilding' ||

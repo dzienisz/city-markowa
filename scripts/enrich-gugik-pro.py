@@ -7,6 +7,7 @@ Oficjalne wzbogacenie Markowej 3D (GUGiK Pro, czysty Python stdlib):
 Wszystko ściśle przycięte do 585-punktowej granicy wsi Markowa.
 """
 
+from __future__ import annotations
 import io
 import json
 import math
@@ -732,10 +733,50 @@ def enrich_lod2_meshes(
                                         if hit is not None:
                                             b = hit["b"]
                                             idx = hit["idx"]
-                                            min_gy = hit["min_gy"]
-                                            wall_zs = [p[2] for r in wall_rings for p in r]
-                                            gml_ground_z = min(ground_zs) if ground_zs else min(wall_zs)
                                             eave_h = max(2.6, min(20.0, b.get("h", 4.5)))
+
+                                            # Convert all raw LoD2 rings to (px, pz, raw_z) FIRST
+                                            raw_wall_rings = []
+                                            for ring in wall_rings:
+                                                r_pts = []
+                                                for e, north, vz in ring:
+                                                    la, lo = epsg2180_to_wgs84(e, north)
+                                                    px, pz = to_xz(la, lo)
+                                                    r_pts.append((px, pz, vz))
+                                                raw_wall_rings.append(r_pts)
+
+                                            raw_roof_rings = []
+                                            for ring in roof_rings:
+                                                r_pts = []
+                                                for e, north, vz in ring:
+                                                    la, lo = epsg2180_to_wgs84(e, north)
+                                                    px, pz = to_xz(la, lo)
+                                                    r_pts.append((px, pz, vz))
+                                                raw_roof_rings.append(r_pts)
+
+                                            # Use ACTUAL wall vertices for base Z (NEVER ground_zs outliers!)
+                                            all_wall_raw = [p for r in raw_wall_rings for p in r]
+                                            all_roof_raw = [p for r in raw_roof_rings for p in r]
+                                            if not all_wall_raw or not all_roof_raw:
+                                                elem.clear()
+                                                depth -= 1
+                                                continue
+                                            gml_base_z = min(p[2] for p in all_wall_raw)
+                                            max_roof_z = max(p[2] for p in all_roof_raw)
+                                            bldg_h = max_roof_z - gml_base_z
+                                            # Reject corrupt/floating CityGML shells -> procedural fallback renders them
+                                            if bldg_h < 1.8 or bldg_h > 26.0:
+                                                elem.clear()
+                                                depth -= 1
+                                                continue
+
+                                            # Sample NMT DEM directly at the ACTUAL LoD2 vertices (not distant OSM footprint!)
+                                            lod2_min_dem = min(
+                                                sample_dem_rel(p[0], p[1])
+                                                for p in (all_wall_raw + all_roof_raw)
+                                            )
+                                            anchor_y = lod2_min_dem - 0.15
+                                            skirt_y = lod2_min_dem - 3.6
 
                                             is_out = (
                                                 b["t"] in ("outbuilding", "stable", "farm_auxiliary", "garage", "shed", "roof")
@@ -751,18 +792,17 @@ def enrich_lod2_meshes(
                                             w_buf = buckets[(0, wall_idx, win_floors, with_win)]
                                             r_buf = buckets[(2 if is_flat else 1, 0 if is_flat else roof_idx, 0, 0)]
 
-                                            # Convert walls -> local 3D world coords
+                                            # Build anchored wall rings with deep buried foundation skirts
                                             conv_wall_rings = []
-                                            for ring in wall_rings:
+                                            for ring in raw_wall_rings:
+                                                ring_min_z = min(p[2] for p in ring)
+                                                near_ground = ring_min_z <= gml_base_z + 2.8
                                                 c_pts = []
-                                                for e, north, vz in ring:
-                                                    la, lo = epsg2180_to_wgs84(e, north)
-                                                    px, pz = to_xz(la, lo)
-                                                    rel_y = vz - gml_ground_z
-                                                    if rel_y <= 0.25:
-                                                        py = min_gy - 1.1
+                                                for px, pz, vz in ring:
+                                                    if near_ground and vz <= ring_min_z + 0.55:
+                                                        py = skirt_y
                                                     else:
-                                                        py = min_gy + rel_y
+                                                        py = anchor_y + (vz - gml_base_z)
                                                     c_pts.append((px, py, pz))
                                                 conv_wall_rings.append(c_pts)
 
@@ -788,19 +828,17 @@ def enrich_lod2_meshes(
                                                         bp, c = c, bp
                                                     for v in (a, bp, c):
                                                         u = ((v[0] - p0[0]) * u_dir[0] + (v[2] - p0[2]) * u_dir[2]) / 8.5
-                                                        vv = max(0.0, min(1.0, (v[1] - min_gy) / max(3.0, eave_h)))
+                                                        vv = max(0.0, min(1.0, (v[1] - anchor_y) / max(3.0, eave_h)))
                                                         w_buf.extend((v[0], v[1], v[2], u, vv))
                                                     wall_tri_count += 1
                                                     tri_count += 1
 
-                                            # Convert roofs -> local 3D world coords
-                                            for ring in roof_rings:
-                                                c_pts = []
-                                                for e, north, vz in ring:
-                                                    la, lo = epsg2180_to_wgs84(e, north)
-                                                    px, pz = to_xz(la, lo)
-                                                    py = min_gy + (vz - gml_ground_z)
-                                                    c_pts.append((px, py, pz))
+                                            # Anchor roofs relative to exact same anchor_y / gml_base_z
+                                            for ring in raw_roof_rings:
+                                                c_pts = [
+                                                    (px, anchor_y + (vz - gml_base_z), pz)
+                                                    for px, pz, vz in ring
+                                                ]
                                                 tris = triangulate_3d_ring(c_pts)
                                                 if not tris:
                                                     continue
@@ -809,7 +847,6 @@ def enrich_lod2_meshes(
                                                     rn = (-rn[0], -rn[1], -rn[2])
                                                 h_len = math.hypot(rn[0], rn[2])
                                                 if h_len > 0.02:
-                                                    # Horizontal eave axis & uphill slope axis
                                                     u_ax = vnorm((-rn[2], 0.0, rn[0]))
                                                     v_ax = vnorm(vcross(rn, u_ax))
                                                 else:

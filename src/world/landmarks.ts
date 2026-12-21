@@ -227,8 +227,13 @@ export class LandmarksSystem {
     this.waypointBeam.visible = false;
     this.group.add(this.waypointBeam);
 
+    const foundationMat = new THREE.MeshStandardMaterial({
+      color: 0x6f6c64,
+      roughness: 0.94,
+    });
     for (const lm of data.landmarks) {
       const y = terrain.getHeightAt(lm.x, lm.z);
+      const before = this.group.children.length;
       if (lm.id === 'kosciol-sw-doroty') {
         this.buildChurch(lm.x, y, lm.z, collision);
       } else if (lm.id === 'muzeum-ulmow') {
@@ -239,6 +244,42 @@ export class LandmarksSystem {
         this.buildSkansen(lm.x, y, lm.z, collision);
       } else if (lm.id === 'cmentarz-parafialny') {
         this.buildCemetery(lm.x, y, lm.z, collision);
+      }
+      // Deep buried foundation skirt under every landmark base/building so downhill edges never float on NMT slopes
+      if (this.group.children.length > before) {
+        const lg = this.group.children[this.group.children.length - 1];
+        lg.updateMatrixWorld(true);
+        const box = new THREE.Box3();
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        const skirts: THREE.Mesh[] = [];
+        for (const child of lg.children) {
+          if (!(child instanceof THREE.Mesh)) continue;
+          box.setFromObject(child);
+          box.getSize(size);
+          box.getCenter(center);
+          const minDim = Math.min(size.x, size.z);
+          if (box.min.y <= y + 0.55 && minDim >= 2.2 && Math.max(size.x, size.z) <= 55 && box.max.y - box.min.y >= 0.25) {
+            const cMinY = Math.min(
+              terrain.getHeightAt(box.min.x, box.min.z),
+              terrain.getHeightAt(box.max.x, box.min.z),
+              terrain.getHeightAt(box.min.x, box.max.z),
+              terrain.getHeightAt(box.max.x, box.max.z),
+              y
+            );
+            const drop = Math.max(0, y - cMinY);
+            const skirtH = Math.max(2.6, drop + 2.0);
+            const topWorldY = Math.min(y + 0.12, box.min.y + 0.12);
+            const skirt = new THREE.Mesh(
+              new THREE.BoxGeometry(Math.max(1.0, size.x - 0.12), skirtH, Math.max(1.0, size.z - 0.12)),
+              foundationMat
+            );
+            skirt.position.set(center.x, topWorldY - skirtH * 0.5, center.z);
+            skirt.receiveShadow = true;
+            skirts.push(skirt);
+          }
+        }
+        skirts.forEach((s) => this.group.add(s));
       }
       this.buildInfoPillar(lm, terrain);
     }
