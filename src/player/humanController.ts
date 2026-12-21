@@ -94,15 +94,19 @@ export class HumanController {
     this.bindEvents();
   }
 
+  private clearInputs(): void {
+    this.keys.clear();
+    this.virtualForward = 0;
+    this.virtualRight = 0;
+    this.virtualAscend = 0;
+    this.isDragging = false;
+    this.activeTouchId = null;
+  }
+
   public setInputLocked(locked: boolean): void {
     this.inputLocked = locked;
     if (locked) {
-      this.keys.clear();
-      this.virtualForward = 0;
-      this.virtualRight = 0;
-      this.virtualAscend = 0;
-      this.isDragging = false;
-      this.activeTouchId = null;
+      this.clearInputs();
       if (document.pointerLockElement === this.domElement) {
         document.exitPointerLock();
       }
@@ -280,6 +284,7 @@ export class HumanController {
       ) {
         return;
       }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       this.keys.add(e.code);
     });
 
@@ -288,12 +293,33 @@ export class HumanController {
     });
 
     window.addEventListener('blur', () => {
+      this.clearInputs();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.clearInputs();
+    });
+
+    document.addEventListener('pointerlockchange', () => {
+      this.clearInputs();
+    });
+
+    window.addEventListener('contextmenu', (e) => {
+      if (e.target !== this.domElement) {
+        this.clearInputs();
+      }
+    });
+
+    this.domElement.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
       this.keys.clear();
-      this.isDragging = false;
+      this.virtualForward = 0;
+      this.virtualRight = 0;
+      this.virtualAscend = 0;
     });
 
     this.domElement.addEventListener('mousedown', (e) => {
-      if (this.inputLocked || e.button !== 0) return;
+      if (this.inputLocked || (e.button !== 0 && e.button !== 2)) return;
       this.isDragging = true;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
