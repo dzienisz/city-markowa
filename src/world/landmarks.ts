@@ -6,6 +6,7 @@ import {
   createBrickPBR,
   createConcretePBR,
   createCortenPBR,
+  createGranitePBR,
   createRoofTilePBR,
   createStoneWallPBR,
   createStuccoPBR,
@@ -134,6 +135,41 @@ function makeVillageSignTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function makeArchivalFamilyPhotoTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  const bg = ctx.createLinearGradient(0, 0, 0, 256);
+  bg.addColorStop(0, '#eef1f4');
+  bg.addColorStop(0.65, '#d5dbe1');
+  bg.addColorStop(1, '#adb6bf');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // Subtle archival Ulma family silhouette standing together
+  const figs = [
+    { x: 170, h: 112, w: 26 },
+    { x: 204, h: 98, w: 24 },
+    { x: 234, h: 66, w: 18 },
+    { x: 256, h: 74, w: 19 },
+    { x: 278, h: 60, w: 17 },
+    { x: 300, h: 52, w: 16 },
+    { x: 322, h: 46, w: 15 },
+    { x: 342, h: 40, w: 14 },
+  ];
+  for (const f of figs) {
+    ctx.fillStyle = '#25292e';
+    ctx.beginPath();
+    ctx.arc(f.x, 224 - f.h - 10, f.w * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(f.x - f.w * 0.45, 224 - f.h, f.w * 0.9, f.h);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function makeMonumentPlaqueTexture(title: string, subtitle: string): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 512;
@@ -169,6 +205,7 @@ export class LandmarksSystem {
   private candleMat: THREE.MeshStandardMaterial | null = null;
   private bollardMat: THREE.MeshStandardMaterial | null = null;
   private cottageGlowMat: THREE.MeshStandardMaterial | null = null;
+  private memorialTileMat: THREE.MeshStandardMaterial | null = null;
   private waypointBeam: THREE.Mesh;
 
   constructor(
@@ -237,36 +274,55 @@ export class LandmarksSystem {
     const g = new THREE.Group();
     g.position.set(x, y - 0.5, z);
 
-    const brickPbr = createBrickPBR('#9b3e2e');
+    const ochrePbr = createStuccoPBR('#d3a44a', false, false);
+    const creamPbr = createStuccoPBR('#f1e6cf', false, true, 1);
+    const brickPbr = createBrickPBR('#96382b');
     const stonePbr = createStoneWallPBR();
-    const slatePbr = createRoofTilePBR('#2b323a', 'slate');
+    const burgundyRoofPbr = createRoofTilePBR('#7e2028', 'metal');
 
+    const ochreMat = new THREE.MeshStandardMaterial({
+      map: ochrePbr.map,
+      normalMap: ochrePbr.normalMap || null,
+      normalScale: new THREE.Vector2(0.6, 0.6),
+      roughnessMap: ochrePbr.roughnessMap || null,
+      roughness: 0.84,
+    });
+    const creamMat = new THREE.MeshStandardMaterial({
+      map: creamPbr.map,
+      normalMap: creamPbr.normalMap || null,
+      roughness: 0.82,
+    });
     const brickMat = new THREE.MeshStandardMaterial({
       map: brickPbr.map,
-      bumpMap: brickPbr.bumpMap,
-      bumpScale: 0.14,
-      roughness: 0.8,
+      normalMap: brickPbr.normalMap || null,
+      roughnessMap: brickPbr.roughnessMap || null,
+      roughness: 0.82,
     });
     const stoneMat = new THREE.MeshStandardMaterial({
       map: stonePbr.map,
-      bumpMap: stonePbr.bumpMap,
+      bumpMap: stonePbr.bumpMap || null,
       bumpScale: 0.12,
-      color: 0xdccbb3,
-      roughness: 0.72,
+      color: 0xe6dac4,
+      roughness: 0.74,
     });
     const roofMat = new THREE.MeshStandardMaterial({
-      map: slatePbr.map,
-      bumpMap: slatePbr.bumpMap,
-      bumpScale: 0.14,
-      roughness: 0.52,
-      metalness: 0.25,
+      map: burgundyRoofPbr.map,
+      normalMap: burgundyRoofPbr.normalMap || null,
+      roughnessMap: burgundyRoofPbr.roughnessMap || null,
+      roughness: 0.44,
+      metalness: 0.28,
       side: THREE.DoubleSide,
     });
+    const patinaMat = new THREE.MeshStandardMaterial({
+      color: 0x5c9394,
+      roughness: 0.46,
+      metalness: 0.25,
+    });
     this.churchWindowMat = new THREE.MeshStandardMaterial({
-      color: 0xffd27d,
+      color: 0x26323d,
       emissive: 0xffa73b,
-      emissiveIntensity: 0.35,
-      roughness: 0.25,
+      emissiveIntensity: 0.25,
+      roughness: 0.22,
       side: THREE.DoubleSide,
     });
     const goldMat = new THREE.MeshStandardMaterial({
@@ -285,7 +341,7 @@ export class LandmarksSystem {
       emissiveIntensity: 0.2,
     });
 
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(19.5, 1.4, 34.5), stoneMat);
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(20.5, 1.4, 34.8), stoneMat);
     plinth.position.set(0, 0.7, 0);
     plinth.castShadow = true;
     plinth.receiveShadow = true;
@@ -301,7 +357,6 @@ export class LandmarksSystem {
       g.add(step);
     }
 
-    // Entrance uplight bollards
     for (const side of [-1, 1]) {
       const bolPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 1.0, 8), ironMat);
       bolPost.position.set(side * 4.1, 0.6, 20.6);
@@ -310,31 +365,74 @@ export class LandmarksSystem {
       g.add(bolPost, bolLamp);
     }
 
-    const nave = new THREE.Mesh(new THREE.BoxGeometry(15.5, 11.6, 27.5), brickMat);
-    nave.position.set(0, 7.1, 0);
+    // Main high nave + lower basilica side aisles (matching ref_kosciol.jpg!)
+    const nave = new THREE.Mesh(new THREE.BoxGeometry(11.8, 12.2, 27.5), ochreMat);
+    nave.position.set(0, 7.4, 0);
     nave.castShadow = true;
     nave.receiveShadow = true;
     g.add(nave);
 
-    const cornice = new THREE.Mesh(new THREE.BoxGeometry(16.0, 0.45, 28.0), stoneMat);
-    cornice.position.set(0, 12.8, 0);
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(12.3, 0.48, 28.0), creamMat);
+    cornice.position.set(0, 13.4, 0);
     g.add(cornice);
 
-    const transept = new THREE.Mesh(new THREE.BoxGeometry(23.5, 10.6, 8.6), brickMat);
+    // Lower side aisles along left & right of nave with burgundy lean-to roofs
+    for (const side of [-1, 1]) {
+      const aisle = new THREE.Mesh(new THREE.BoxGeometry(3.4, 6.8, 24.5), ochreMat);
+      aisle.position.set(side * 7.6, 4.7, 0.4);
+      aisle.castShadow = true;
+      aisle.receiveShadow = true;
+      g.add(aisle);
+
+      const aisleRoof = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.25, 25.0), roofMat);
+      aisleRoof.position.set(side * 7.65, 8.6, 0.4);
+      aisleRoof.rotation.z = side > 0 ? -0.44 : 0.44;
+      aisleRoof.castShadow = true;
+      g.add(aisleRoof);
+    }
+
+    const naveRoof = makeGableRoofMesh(28.5, 12.6, 6.2, roofMat);
+    naveRoof.position.set(0, 13.5, 0);
+    g.add(naveRoof);
+
+    // Transept with brick-banded gable & twin lancet windows (ref_kosciol.jpg)
+    const transept = new THREE.Mesh(new THREE.BoxGeometry(24.0, 10.6, 8.6), ochreMat);
     transept.position.set(0, 6.6, -2.5);
     transept.castShadow = true;
     g.add(transept);
 
-    const transeptRoof = makeGableRoofMesh(24.4, 9.2, 5.2, roofMat);
+    const transeptRoof = makeGableRoofMesh(24.8, 9.2, 5.4, roofMat);
     transeptRoof.rotation.y = Math.PI / 2;
     transeptRoof.position.set(0, 11.9, -2.5);
     g.add(transeptRoof);
 
-    const naveRoof = makeGableRoofMesh(28.5, 16.4, 7.4, roofMat);
-    naveRoof.position.set(0, 12.9, 0);
-    g.add(naveRoof);
+    const trGableShape = new THREE.Shape();
+    trGableShape.moveTo(-4.3, 0);
+    trGableShape.lineTo(4.3, 0);
+    trGableShape.lineTo(0, 5.1);
+    trGableShape.closePath();
+    const trGableGeom = new THREE.ShapeGeometry(trGableShape);
+    for (const side of [-1, 1]) {
+      const tg = new THREE.Mesh(trGableGeom, ochreMat);
+      tg.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      tg.position.set(side * 12.01, 11.9, -2.5);
+      g.add(tg);
 
-    const apse = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 5.8, 10.4, 6), brickMat);
+      // Tall lancet window in transept
+      const bigWin = makeGothicWindowMesh(2.0, 5.8, this.churchWindowMat);
+      bigWin.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      bigWin.position.set(side * 12.05, 4.2, -2.5);
+      // Pair of small windows in gable peak above
+      const sWin1 = makeGothicWindowMesh(0.55, 1.5, this.churchWindowMat);
+      sWin1.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      sWin1.position.set(side * 12.05, 12.6, -3.05);
+      const sWin2 = makeGothicWindowMesh(0.55, 1.5, this.churchWindowMat);
+      sWin2.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      sWin2.position.set(side * 12.05, 12.6, -1.95);
+      g.add(bigWin, sWin1, sWin2);
+    }
+
+    const apse = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 5.8, 10.4, 6), ochreMat);
     apse.position.set(0, 6.4, -15.6);
     apse.castShadow = true;
     const apseRoof = new THREE.Mesh(new THREE.ConeGeometry(6.1, 5.5, 6), roofMat);
@@ -342,104 +440,123 @@ export class LandmarksSystem {
     apseRoof.castShadow = true;
     g.add(apse, apseRoof);
 
+    // Stepped ochre buttresses with red brick trim bands (ref_kosciol.jpg)
     for (let zOff = -11; zOff <= 11; zOff += 5.5) {
       if (Math.abs(zOff + 2.5) < 3.5) continue;
       for (const side of [-1, 1]) {
-        const b1 = new THREE.Mesh(new THREE.BoxGeometry(1.1, 6.4, 1.0), brickMat);
-        b1.position.set(side * 8.15, 4.4, zOff);
+        const b1 = new THREE.Mesh(new THREE.BoxGeometry(1.15, 5.6, 1.0), ochreMat);
+        b1.position.set(side * 9.5, 4.0, zOff);
         b1.castShadow = true;
-        const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.75, 4.4, 0.85), brickMat);
-        b2.position.set(side * 7.95, 9.4, zOff);
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.3, 1.1), stoneMat);
-        cap.position.set(side * 8.15, 7.6, zOff);
-        g.add(b1, b2, cap);
+        const bBand = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.45, 1.08), brickMat);
+        bBand.position.set(side * 9.5, 5.6, zOff);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.3, 1.1), stoneMat);
+        cap.position.set(side * 9.5, 7.0, zOff);
+        g.add(b1, bBand, cap);
       }
     }
 
-    const tower = new THREE.Mesh(new THREE.BoxGeometry(6.6, 22.8, 6.6), brickMat);
+    // Tall front clock tower with 4 pointed gables (szczyciki), corner pinnacles & burgundy spire
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(6.6, 22.8, 6.6), ochreMat);
     tower.position.set(0, 12.3, 15.2);
     tower.castShadow = true;
     g.add(tower);
 
-    const belfry = new THREE.Mesh(new THREE.BoxGeometry(5.8, 5.2, 5.8), stoneMat);
+    const belfry = new THREE.Mesh(new THREE.BoxGeometry(6.0, 5.4, 6.0), ochreMat);
     belfry.position.set(0, 24.8, 15.2);
     belfry.castShadow = true;
     g.add(belfry);
 
-    // 4 Tower Clock Faces on belfry
     const clockMat = new THREE.MeshStandardMaterial({
       map: makeClockDialTexture(),
       roughness: 0.45,
     });
-    const clockOffsets: { pos: [number, number, number]; rotY: number }[] = [
-      { pos: [0, 25.2, 18.14], rotY: 0 },
-      { pos: [0, 25.2, 12.26], rotY: Math.PI },
-      { pos: [2.94, 25.2, 15.2], rotY: Math.PI / 2 },
-      { pos: [-2.94, 25.2, 15.2], rotY: -Math.PI / 2 },
+    const clockOffsets: { pos: [number, number, number]; rotY: number; gPos: [number, number, number] }[] = [
+      { pos: [0, 26.8, 18.28], rotY: 0, gPos: [0, 27.3, 18.22] },
+      { pos: [0, 26.8, 12.12], rotY: Math.PI, gPos: [0, 27.3, 12.18] },
+      { pos: [3.08, 26.8, 15.2], rotY: Math.PI / 2, gPos: [3.02, 27.3, 15.2] },
+      { pos: [-3.08, 26.8, 15.2], rotY: -Math.PI / 2, gPos: [-3.02, 27.3, 15.2] },
     ];
+    const clockGableShape = new THREE.Shape();
+    clockGableShape.moveTo(-2.4, -1.6);
+    clockGableShape.lineTo(2.4, -1.6);
+    clockGableShape.lineTo(0, 2.0);
+    clockGableShape.closePath();
+    const clockGableGeom = new THREE.ShapeGeometry(clockGableShape);
+
     for (const cd of clockOffsets) {
-      const dial = new THREE.Mesh(new THREE.CircleGeometry(1.1, 20), clockMat);
+      const cGable = new THREE.Mesh(clockGableGeom, ochreMat);
+      cGable.position.set(...cd.gPos);
+      cGable.rotation.y = cd.rotY;
+      const dial = new THREE.Mesh(new THREE.CircleGeometry(0.95, 20), clockMat);
       dial.position.set(...cd.pos);
       dial.rotation.y = cd.rotY;
-      g.add(dial);
+      g.add(cGable, dial);
     }
 
-    for (const px of [-2.8, 2.8]) {
-      for (const pz of [12.4, 18.0]) {
-        const pin = new THREE.Mesh(new THREE.ConeGeometry(0.55, 3.2, 4), stoneMat);
+    for (const px of [-2.85, 2.85]) {
+      for (const pz of [12.35, 18.05]) {
+        const pin = new THREE.Mesh(new THREE.ConeGeometry(0.45, 3.6, 4), roofMat);
         pin.rotation.y = Math.PI / 4;
-        pin.position.set(px, 28.8, pz);
+        pin.position.set(px, 29.0, pz);
         g.add(pin);
       }
     }
 
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(3.6, 14.2, 8), roofMat);
-    spire.position.set(0, 34.4, 15.2);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(3.4, 14.5, 8), roofMat);
+    spire.position.set(0, 34.8, 15.2);
     spire.castShadow = true;
     g.add(spire);
 
-    const crossV = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 2.8, 6), goldMat);
-    crossV.position.set(0, 42.4, 15.2);
-    const crossH = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.5, 6), goldMat);
+    const crossV = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.0, 6), goldMat);
+    crossV.position.set(0, 42.9, 15.2);
+    const crossH = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.5, 6), goldMat);
     crossH.rotation.z = Math.PI / 2;
-    crossH.position.set(0, 42.9, 15.2);
+    crossH.position.set(0, 43.4, 15.2);
     g.add(crossV, crossH);
 
-    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 3.0, 6), stoneMat);
-    lantern.position.set(0, 19.8, -2.5);
-    const fleche = new THREE.Mesh(new THREE.ConeGeometry(1.2, 6.2, 6), roofMat);
-    fleche.position.set(0, 24.3, -2.5);
+    // Signature turquoise-patinated copper fleche (sygnaturka, ref_kosciol.jpg!)
+    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.15, 3.2, 6), patinaMat);
+    lantern.position.set(0, 20.0, -2.5);
+    const fleche = new THREE.Mesh(new THREE.ConeGeometry(1.15, 6.4, 6), patinaMat);
+    fleche.position.set(0, 24.6, -2.5);
     g.add(lantern, fleche);
 
     for (let zOff = -8.5; zOff <= 8.5; zOff += 5.5) {
       if (Math.abs(zOff + 2.5) < 3.0) continue;
       for (const side of [-1, 1]) {
-        const win = makeGothicWindowMesh(1.45, 4.6, this.churchWindowMat);
-        win.position.set(side * 7.82, 5.4, zOff);
+        const win = makeGothicWindowMesh(1.3, 4.0, this.churchWindowMat);
+        win.position.set(side * 9.32, 3.2, zOff);
         win.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-        const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.08, 3.8, 0.08), ironMat);
-        mullion.position.set(side * 7.85, 7.3, zOff);
-        g.add(win, mullion);
+        g.add(win);
       }
     }
 
-    const rose = new THREE.Mesh(new THREE.CircleGeometry(1.5, 20), this.churchWindowMat);
-    rose.position.set(0, 13.8, 18.56);
-    const roseRim = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.16, 8, 20), stoneMat);
-    roseRim.position.set(0, 13.8, 18.58);
-    g.add(rose, roseRim);
-
     const portalArch = makeGothicWindowMesh(
-      3.2,
-      4.8,
+      3.1,
+      4.6,
       new THREE.MeshStandardMaterial({ color: 0x3b2416, roughness: 0.82 })
     );
     portalArch.position.set(0, 1.35, 18.56);
     g.add(portalArch);
 
+    // Classic cream Plebania (Rectory) with burgundy hipped roof visible right next to church
+    const plebania = new THREE.Group();
+    plebania.position.set(20.5, 0.4, 14.0);
+    const plebBody = new THREE.Mesh(new THREE.BoxGeometry(11.5, 4.4, 15.0), creamMat);
+    plebBody.position.y = 2.2;
+    plebBody.castShadow = true;
+    plebBody.receiveShadow = true;
+    const plebRoof = new THREE.Mesh(new THREE.ConeGeometry(9.6, 3.4, 4), roofMat);
+    plebRoof.rotation.y = Math.PI / 4;
+    plebRoof.scale.set(1.0, 1.0, 1.28);
+    plebRoof.position.y = 6.0;
+    plebRoof.castShadow = true;
+    plebania.add(plebBody, plebRoof);
+    g.add(plebania);
+
     // Churchyard wall & wrought-iron pickets
     for (const side of [-1, 1]) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.75, 0.45), brickMat);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.75, 0.45), ochreMat);
       wall.position.set(side * 6.8, 0.4, 22.0);
       wall.castShadow = true;
       const topRail = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.08, 0.08), ironMat);
@@ -455,7 +572,8 @@ export class LandmarksSystem {
     }
 
     this.group.add(g);
-    collision.addRect(x, z, 11.8, 19.5);
+    collision.addRect(x, z, 12.2, 19.8);
+    collision.addRect(x + 20.5, z + 14.0, 6.2, 7.8);
   }
 
   private buildUlmaMuseum(
@@ -464,156 +582,323 @@ export class LandmarksSystem {
     z: number,
     collision: CollisionGrid
   ): void {
+    // Faithful model based on Nizio Design International architecture & Wikimedia photo (ref_muzeum.jpg)
     const g = new THREE.Group();
     g.position.set(x, y - 0.5, z);
 
     const concretePbr = createConcretePBR();
     const cortenPbr = createCortenPBR();
+    const granitePbr = createGranitePBR();
 
     const concreteMat = new THREE.MeshStandardMaterial({
       map: concretePbr.map,
-      bumpMap: concretePbr.bumpMap,
-      bumpScale: 0.1,
+      bumpMap: concretePbr.bumpMap || null,
+      bumpScale: 0.08,
+      color: 0xd0d4d9,
       roughness: 0.82,
     });
     const cortenMat = new THREE.MeshStandardMaterial({
       map: cortenPbr.map,
-      bumpMap: cortenPbr.bumpMap,
+      bumpMap: cortenPbr.bumpMap || null,
       bumpScale: 0.14,
-      roughness: 0.7,
-      metalness: 0.36,
+      roughness: 0.74,
+      metalness: 0.3,
+      side: THREE.DoubleSide,
+    });
+    const graniteMat = new THREE.MeshStandardMaterial({
+      map: granitePbr.map,
+      bumpMap: granitePbr.bumpMap || null,
+      bumpScale: 0.12,
+      roughness: 0.76,
+      metalness: 0.08,
+    });
+    const darkSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x1e2124,
+      roughness: 0.45,
+      metalness: 0.65,
     });
     const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x223442,
-      roughness: 0.1,
-      metalness: 0.65,
-      emissive: 0x354b5e,
-      emissiveIntensity: 0.35,
+      color: 0x223645,
+      roughness: 0.08,
+      metalness: 0.72,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.46,
     });
-    const basaltMat = new THREE.MeshStandardMaterial({ color: 0x3a3e44, roughness: 0.75 });
+    this.memorialTileMat = new THREE.MeshStandardMaterial({
+      color: 0xeef5fa,
+      emissive: 0xdbeeff,
+      emissiveIntensity: 0.65,
+      roughness: 0.2,
+    });
 
+    // 1. Light architectural concrete Memory Plaza (Plac Pamięci) in front
     const plaza = new THREE.Mesh(
-      new THREE.BoxGeometry(38, 0.7, 30),
-      new THREE.MeshStandardMaterial({ color: 0x8d9196, roughness: 0.88 })
+      new THREE.BoxGeometry(44, 0.65, 34),
+      concreteMat
     );
-    plaza.position.set(0, 0.35, 0);
+    plaza.position.set(2.0, 0.32, 3.0);
     plaza.receiveShadow = true;
-    const walkStrip = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.74, 29.6), basaltMat);
-    walkStrip.position.set(0, 0.36, 0);
-    walkStrip.receiveShadow = true;
-    g.add(plaza, walkStrip);
+    g.add(plaza);
 
-    // Calm reflecting stone water basin (Niecka Pamięci)
-    const basinRim = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.45, 5.2), basaltMat);
-    basinRim.position.set(11.5, 0.8, 10.5);
-    const basinWater = new THREE.Mesh(
-      new THREE.BoxGeometry(8.8, 0.32, 4.4),
+    // 12 flush illuminated white plaques embedded in the concrete plaza (visible in ref_muzeum.jpg)
+    const plazaTiles: [number, number][] = [
+      [-8.5, 11.5], [-2.5, 14.2], [3.5, 11.8], [9.0, 15.2],
+      [-5.5, 16.5], [1.2, 17.5], [7.2, 18.2], [-10.5, 14.8],
+      [-1.0, 9.8], [5.8, 13.6], [12.0, 12.2], [-6.8, 8.8],
+    ];
+    for (const [tx, tz] of plazaTiles) {
+      const tile = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.06, 0.45), this.memorialTileMat);
+      tile.position.set(tx, 0.66, tz);
+      g.add(tile);
+    }
+
+    // 2. Main Archetypal House Volume Clad ENTIRELY in Corten Steel (walls + flush gable roof, NO eaves!)
+    const houseCenterX = -3.4;
+    const hw = 7.6; // total width 15.2m
+    const eaveH = 4.6;
+    const ridgeH = 10.6;
+    const zFront = 6.2;
+    const zBack = -17.8;
+
+    const cPos: number[] = [];
+    const cUv: number[] = [];
+    const cIdx: number[] = [];
+    let cBase = 0;
+    const addQuad = (
+      p0: [number, number, number],
+      p1: [number, number, number],
+      p2: [number, number, number],
+      p3: [number, number, number],
+      uRep: number,
+      vRep: number
+    ) => {
+      cPos.push(...p0, ...p1, ...p2, ...p3);
+      cUv.push(0, 0, uRep, 0, uRep, vRep, 0, vRep);
+      cIdx.push(cBase, cBase + 1, cBase + 2, cBase, cBase + 2, cBase + 3);
+      cBase += 4;
+    };
+    const addTri = (
+      p0: [number, number, number],
+      p1: [number, number, number],
+      p2: [number, number, number],
+      uRep: number,
+      vRep: number
+    ) => {
+      cPos.push(...p0, ...p1, ...p2);
+      cUv.push(0, 0, uRep, 0, uRep * 0.5, vRep);
+      cIdx.push(cBase, cBase + 1, cBase + 2);
+      cBase += 3;
+    };
+
+    const y0 = 0.62;
+    const yE = y0 + eaveH;
+    const yR = y0 + ridgeH;
+    const xL = houseCenterX - hw;
+    const xR = houseCenterX + hw;
+    const lenZ = zFront - zBack;
+    const slopeLen = Math.hypot(hw, ridgeH - eaveH);
+
+    // Front wall & front gable triangle (with sharp corten facade)
+    addQuad([xL, y0, zFront], [xR, y0, zFront], [xR, yE, zFront], [xL, yE, zFront], 3.2, 1.4);
+    addTri([xL, yE, zFront], [xR, yE, zFront], [houseCenterX, yR, zFront], 3.2, 1.5);
+    // Back wall & back gable triangle
+    addQuad([xR, y0, zBack], [xL, y0, zBack], [xL, yE, zBack], [xR, yE, zBack], 3.2, 1.4);
+    addTri([xR, yE, zBack], [xL, yE, zBack], [houseCenterX, yR, zBack], 3.2, 1.5);
+    // Left & right vertical walls
+    addQuad([xL, y0, zBack], [xL, y0, zFront], [xL, yE, zFront], [xL, yE, zBack], lenZ / 4.2, 1.4);
+    addQuad([xR, y0, zFront], [xR, y0, zBack], [xR, yE, zBack], [xR, yE, zFront], lenZ / 4.2, 1.4);
+    // Left & right flush corten roof slopes
+    addQuad([xL, yE, zBack], [xL, yE, zFront], [houseCenterX, yR, zFront], [houseCenterX, yR, zBack], lenZ / 4.2, slopeLen / 4.2);
+    addQuad([xR, yE, zFront], [xR, yE, zBack], [houseCenterX, yR, zBack], [houseCenterX, yR, zFront], lenZ / 4.2, slopeLen / 4.2);
+
+    const cortenBodyGeom = new THREE.BufferGeometry();
+    cortenBodyGeom.setAttribute('position', new THREE.Float32BufferAttribute(cPos, 3));
+    cortenBodyGeom.setAttribute('uv', new THREE.Float32BufferAttribute(cUv, 2));
+    cortenBodyGeom.setIndex(cIdx);
+    cortenBodyGeom.computeVertexNormals();
+    const cortenBody = new THREE.Mesh(cortenBodyGeom, cortenMat);
+    cortenBody.castShadow = true;
+    cortenBody.receiveShadow = true;
+    g.add(cortenBody);
+
+    // 3. Glazed "Gate" Entrance ("Brama") with vertical mullions & archival Ulma family photo inside
+    const gateW = 5.4;
+    const gateH = 4.0;
+    const photoBack = new THREE.Mesh(
+      new THREE.PlaneGeometry(gateW - 0.15, gateH - 0.1),
       new THREE.MeshStandardMaterial({
-        color: 0x1e4a63,
-        roughness: 0.08,
-        metalness: 0.75,
+        map: makeArchivalFamilyPhotoTexture(),
+        emissive: 0xdbe2e8,
+        emissiveIntensity: 0.32,
+        roughness: 0.35,
       })
     );
-    basinWater.position.set(11.5, 0.9, 10.5);
-    g.add(basinRim, basinWater);
+    photoBack.position.set(houseCenterX - 0.4, y0 + gateH * 0.5, zFront + 0.03);
+    const gateGlass = new THREE.Mesh(new THREE.PlaneGeometry(gateW, gateH), glassMat);
+    gateGlass.position.set(houseCenterX - 0.4, y0 + gateH * 0.5, zFront + 0.08);
+    g.add(photoBack, gateGlass);
 
-    const shape = new THREE.Shape();
-    shape.moveTo(-7.8, 0);
-    shape.lineTo(7.8, 0);
-    shape.lineTo(7.8, 6.4);
-    shape.lineTo(0, 11.4);
-    shape.lineTo(-7.8, 6.4);
-    shape.closePath();
+    // Vertical dark steel mullions across the glass portal
+    for (let mx = -gateW * 0.5; mx <= gateW * 0.5 + 0.01; mx += gateW / 3) {
+      const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.08, gateH, 0.12), darkSteelMat);
+      mullion.position.set(houseCenterX - 0.4 + mx, y0 + gateH * 0.5, zFront + 0.08);
+      g.add(mullion);
+    }
+    const topFrame = new THREE.Mesh(new THREE.BoxGeometry(gateW + 0.1, 0.1, 0.12), darkSteelMat);
+    topFrame.position.set(houseCenterX - 0.4, y0 + gateH, zFront + 0.08);
+    g.add(topFrame);
 
-    const extrude = new THREE.ExtrudeGeometry(shape, {
-      depth: 24,
-      bevelEnabled: false,
-    });
-    extrude.translate(0, 0.6, -12);
+    // Corten side doorway alcove frame right of the glass portal
+    const alcoveFrame = new THREE.Mesh(new THREE.BoxGeometry(1.7, 3.8, 0.35), darkSteelMat);
+    alcoveFrame.position.set(houseCenterX + 3.2, y0 + 1.9, zFront + 0.02);
+    g.add(alcoveFrame);
 
-    const mainHall = new THREE.Mesh(extrude, concreteMat);
-    mainHall.castShadow = true;
-    mainHall.receiveShadow = true;
-    g.add(mainHall);
+    // 4. Ascending Wedge Memory Wall Block (Ściana Pamięci) on the right side (ref_muzeum.jpg!)
+    // Left face (facing plaza): dark speckled granite with long stepped horizontal memory strips
+    // Front/right face: smooth raw concrete with entrance recess, louvers, concrete stairs & grass berm
+    const wX0 = 4.4, wZ0 = -8.5, wH0 = 2.8;   // inner back corner near corten house
+    const wX1 = 8.4, wZ1 = 10.6, wH1 = 6.9;   // sharp prow pointing toward plaza front-right
+    const wX2 = 15.8, wZ2 = 5.4, wH2 = 5.6;   // right stair corner
+    const wX3 = 14.0, wZ3 = -10.5, wH3 = 3.1; // back right corner
 
-    const cortenWall = new THREE.Mesh(new THREE.BoxGeometry(16.2, 6.8, 2.6), cortenMat);
-    cortenWall.position.set(0, 4.0, 12.2);
-    cortenWall.castShadow = true;
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.36, 4.2), cortenMat);
-    canopy.position.set(0, 5.1, 14.4);
-    canopy.castShadow = true;
-    g.add(cortenWall, canopy);
+    const makeWallQuad = (
+      ax: number, az: number, bx: number, bz: number, hA: number, hB: number, mat: THREE.Material
+    ) => {
+      const len = Math.hypot(bx - ax, bz - az);
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(
+          [
+            ax, y0, az,
+            bx, y0, bz,
+            bx, y0 + hB, bz,
+            ax, y0 + hA, az,
+          ],
+          3
+        )
+      );
+      geom.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, len / 4, 0, len / 4, 1.5, 0, 1.5], 2));
+      geom.setIndex([0, 1, 2, 0, 2, 3]);
+      geom.computeVertexNormals();
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      g.add(mesh);
+    };
 
-    // Translucent glass atrium facade revealing symbolic warm-lit 1:1 House inside
-    const glassCore = new THREE.Mesh(new THREE.BoxGeometry(7.2, 5.6, 25.2), glassMat);
-    glassCore.position.set(0, 3.4, 0.4);
-    g.add(glassCore);
+    // Sloped granite Memory Wall facing left-front plaza
+    makeWallQuad(wX1, wZ1, wX0, wZ0, wH1, wH0, graniteMat);
+    // Smooth concrete front-right facade & back wall
+    makeWallQuad(wX2, wZ2, wX1, wZ1, wH2, wH1, concreteMat);
+    makeWallQuad(wX3, wZ3, wX2, wZ2, wH3, wH2, concreteMat);
 
-    const innerHouseMat = new THREE.MeshStandardMaterial({
-      color: 0xf4e4c8,
-      emissive: 0xffb854,
-      emissiveIntensity: 0.72,
-      roughness: 0.4,
-    });
-    const innerHouseBody = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.8, 6.2), innerHouseMat);
-    innerHouseBody.position.set(0, 2.2, 5.5);
-    const innerHouseRoof = makeGableRoofMesh(6.6, 4.8, 1.8, cortenMat);
-    innerHouseRoof.position.set(0, 3.6, 5.5);
-    g.add(innerHouseBody, innerHouseRoof);
-
-    // Engraved Wall of Remembrance (Ściana Pamięci) with readable Polish plaque
-    const memWall = new THREE.Mesh(new THREE.BoxGeometry(14.5, 2.8, 0.7), cortenMat);
-    memWall.position.set(-11.2, 2.0, 11.4);
-    memWall.castShadow = true;
-    const memPlaque = new THREE.Mesh(
-      new THREE.PlaneGeometry(11.6, 2.1),
-      new THREE.MeshStandardMaterial({
-        map: makeMonumentPlaqueTexture(
-          'MUZEUM POLAKÓW RATUJĄCYCH ŻYDÓW',
-          'IM. RODZINY ULMÓW • PAMIĘCI SPRAWIEDLIWYCH'
-        ),
-        roughness: 0.45,
-      })
+    // Wedge sloped concrete roof cap
+    const wRoofGeom = new THREE.BufferGeometry();
+    wRoofGeom.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(
+        [
+          wX0, y0 + wH0, wZ0,
+          wX1, y0 + wH1, wZ1,
+          wX2, y0 + wH2, wZ2,
+          wX3, y0 + wH3, wZ3,
+        ],
+        3
+      )
     );
-    memPlaque.position.set(-11.2, 2.05, 11.78);
-    g.add(memWall, memPlaque);
+    wRoofGeom.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
+    wRoofGeom.setIndex([0, 1, 2, 0, 2, 3]);
+    wRoofGeom.computeVertexNormals();
+    const wRoof = new THREE.Mesh(wRoofGeom, concreteMat);
+    wRoof.receiveShadow = true;
+    g.add(wRoof);
+
+    // Stepped horizontal granite/steel memory strips along the sloped granite wall (as seen in ref_muzeum.jpg)
+    const wallDx = wX1 - wX0;
+    const wallDz = wZ1 - wZ0;
+    const wallLen = Math.hypot(wallDx, wallDz);
+    const wallYaw = Math.atan2(wallDx, wallDz);
+    const normX = -wallDz / wallLen;
+    const normZ = wallDx / wallLen;
+
+    for (let s = 0; s < 7; s++) {
+      const stripLen = 6.5 + ((s * 3.1) % 10.5);
+      const tMid = 0.35 + (s / 6) * 0.42;
+      const sx = wX0 + wallDx * tMid + normX * 0.08;
+      const sz = wZ0 + wallDz * tMid + normZ * 0.08;
+      const sy = y0 + 1.45 + s * 0.42;
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1, 0.14, Math.min(stripLen, wallLen * 0.72)),
+        darkSteelMat
+      );
+      strip.position.set(sx, sy, sz);
+      strip.rotation.y = wallYaw;
+      g.add(strip);
+    }
+
+    // Recessed entrance niche & louvers on front-right concrete facade + mast
+    const sideAngle = Math.atan2(wX2 - wX1, wZ2 - wZ1);
+    const sideGroup = new THREE.Group();
+    sideGroup.position.set(wX1 + (wX2 - wX1) * 0.25, y0, wZ1 + (wZ2 - wZ1) * 0.25);
+    sideGroup.rotation.y = sideAngle + Math.PI / 2;
+    const entryRecess = new THREE.Mesh(new THREE.BoxGeometry(1.8, 3.6, 0.6), darkSteelMat);
+    entryRecess.position.set(0, 1.8, -0.1);
+    const louverTop = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.4, 0.15), darkSteelMat);
+    louverTop.position.set(2.4, 3.6, 0.05);
+    const louverBot = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 0.15), darkSteelMat);
+    louverBot.position.set(0.1, 4.4, 0.05);
+    const mastPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 3.0, 6), concreteMat);
+    mastPole.position.set(0.2, 7.6, -1.2);
+    sideGroup.add(entryRecess, louverTop, louverBot, mastPole);
+    g.add(sideGroup);
+
+    // Concrete exterior stairs + steel handrail ascending green grass berm on far right
+    const grassBermMat = new THREE.MeshStandardMaterial({ color: 0x4c7c35, roughness: 0.92 });
+    const bermGeom = new THREE.BufferGeometry();
+    bermGeom.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(
+        [
+          14.8, y0, 8.8,
+          21.5, y0, 8.8,
+          21.5, y0 + 4.4, -2.5,
+          14.8, y0 + 4.4, -2.5,
+        ],
+        3
+      )
+    );
+    bermGeom.setIndex([0, 1, 2, 0, 2, 3]);
+    bermGeom.computeVertexNormals();
+    const berm = new THREE.Mesh(bermGeom, grassBermMat);
+    berm.receiveShadow = true;
+    g.add(berm);
+
+    for (let st = 0; st < 12; st++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.34, 0.72), concreteMat);
+      step.position.set(13.6, y0 + 0.17 + st * 0.34, 7.4 - st * 0.7);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      g.add(step);
+    }
+    const railBar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.08, 9.6), darkSteelMat);
+    railBar.position.set(14.6, y0 + 3.0, 3.4);
+    railBar.rotation.x = 0.46;
+    g.add(railBar);
 
     const musSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(9.6, 1.4),
+      new THREE.PlaneGeometry(5.8, 1.0),
       new THREE.MeshStandardMaterial({
         map: makeMonumentPlaqueTexture('MUZEUM RODZINY ULMÓW', 'Markowa 1487 • Podkarpacie'),
         roughness: 0.4,
       })
     );
-    musSign.position.set(0, 6.0, 13.55);
+    musSign.position.set(houseCenterX, yE + 0.4, zFront + 0.1);
     g.add(musSign);
 
-    const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x2f5a32, roughness: 0.9 });
-    for (const hx of [-15.5, 15.5]) {
-      const hedge = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.95, 16), hedgeMat);
-      hedge.position.set(hx, 1.1, -2);
-      g.add(hedge);
-    }
-
-    const benchWood = new THREE.MeshStandardMaterial({ color: 0x6f4e32, roughness: 0.85 });
-    for (const bz of [-6, 4]) {
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.16, 0.68), benchWood);
-      seat.position.set(12.5, 1.15, bz);
-      g.add(seat);
-    }
-
-    if (this.bollardMat) {
-      for (const bz of [-10, -3, 4, 11]) {
-        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.95, 8), this.bollardMat);
-        b.position.set(-16.2, 1.0, bz);
-        g.add(b);
-      }
-    }
-
     this.group.add(g);
-    collision.addRect(x, z, 8.6, 13.6);
+    collision.addRect(x + houseCenterX, z - 5.5, 8.0, 12.2);
+    collision.addRect(x + 10.5, z + 1.0, 5.2, 9.5);
   }
 
   private buildMemorialOrchard(
@@ -721,26 +1006,35 @@ export class LandmarksSystem {
     const g = new THREE.Group();
     g.position.set(x, y - 0.5, z);
 
-    const timberPbr = createStuccoPBR('#5a3d28', true);
+    const timberPbr = createStuccoPBR('#ebeae3', true, false);
     const plainTimberPbr = createStuccoPBR('#563a25', true, false);
     const thatchPbr = createRoofTilePBR('#9a804d', 'thatch');
+    const brickPbr = createBrickPBR('#8f3f31');
     const stonePbr = createStoneWallPBR();
 
     const darkLogMat = new THREE.MeshStandardMaterial({
       map: timberPbr.map,
-      bumpMap: timberPbr.bumpMap,
-      bumpScale: 0.16,
+      normalMap: timberPbr.normalMap || null,
+      roughnessMap: timberPbr.roughnessMap || null,
       roughness: 0.9,
     });
     const plainLogMat = new THREE.MeshStandardMaterial({
       map: plainTimberPbr.map,
-      bumpMap: plainTimberPbr.bumpMap,
-      bumpScale: 0.16,
+      normalMap: plainTimberPbr.normalMap || null,
       roughness: 0.9,
     });
     const whiteLimeMat = new THREE.MeshStandardMaterial({
-      color: 0xeee9dd,
+      color: 0xebeae3,
       roughness: 0.88,
+    });
+    const brickChimneyMat = new THREE.MeshStandardMaterial({
+      map: brickPbr.map,
+      normalMap: brickPbr.normalMap || null,
+      roughness: 0.86,
+    });
+    const warmWindowFrameMat = new THREE.MeshStandardMaterial({
+      color: 0x7a4c25,
+      roughness: 0.78,
     });
     const podmurMat = new THREE.MeshStandardMaterial({
       map: stonePbr.map,
@@ -807,7 +1101,7 @@ export class LandmarksSystem {
 
     const flowerMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.8 });
     for (const wx of [-4.8, -2.0]) {
-      const win = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.15, 7.82), blueTrimMat);
+      const win = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.15, 7.82), warmWindowFrameMat);
       win.position.set(wx, 2.25, 0);
       const glass = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.85, 7.86), this.cottageGlowMat);
       glass.position.set(wx, 2.25, 0);
@@ -820,8 +1114,14 @@ export class LandmarksSystem {
 
     const cDoor = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.1, 0.16), postWoodMat);
     cDoor.position.set(1.8, 1.75, 3.82);
-    const cBench = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.45, 0.45), postWoodMat);
-    cBench.position.set(-3.4, 0.8, 4.05);
+    // Rustic split-log bench on stump feet beneath front windows (ref_skansen.jpg)
+    const cBench = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.22, 0.48), postWoodMat);
+    cBench.position.set(-3.4, 0.95, 4.15);
+    for (const bx of [-4.6, -2.2]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.45, 7), postWoodMat);
+      leg.position.set(bx, 0.65, 4.15);
+      cottage.add(leg);
+    }
     cottage.add(cDoor, cBench);
 
     for (const px of [-6.5, -3.2, 0.1, 3.4, 6.5]) {
@@ -836,9 +1136,16 @@ export class LandmarksSystem {
     const cottageRoof = makeGableRoofMesh(15.4, 9.8, 3.9, thatchMat);
     cottageRoof.rotation.y = Math.PI / 2;
     cottageRoof.position.set(0, 3.65, 0);
-    const pazdur = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.9, 5), postWoodMat);
-    pazdur.position.set(-7.5, 7.6, 0);
-    cottage.add(cottageRoof, pazdur);
+    // Crossed wooden ridge pegs (koźliny) along thatch ridge (ref_skansen.jpg)
+    for (let kx = -6.0; kx <= 6.0; kx += 2.0) {
+      for (const rotZ of [-0.45, 0.45]) {
+        const peg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.08), postWoodMat);
+        peg.position.set(kx, 7.65, 0);
+        peg.rotation.x = rotZ;
+        cottage.add(peg);
+      }
+    }
+    cottage.add(cottageRoof);
 
     const gableShape = new THREE.Shape();
     gableShape.moveTo(-3.8, 0);
@@ -853,9 +1160,22 @@ export class LandmarksSystem {
       cottage.add(gable);
     }
 
-    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.4, 0.95), whiteLimeMat);
-    chimney.position.set(-1.5, 7.2, 0);
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.6, 0.95), brickChimneyMat);
+    chimney.position.set(-1.5, 7.3, 0);
     cottage.add(chimney);
+
+    // Traditional whitewashed tree trunks flanking cottage yard (ref_skansen.jpg)
+    const canopyGreen = new THREE.MeshStandardMaterial({ color: 0x4b7734, roughness: 0.88 });
+    for (const tx of [-16.5, 0.2]) {
+      const wTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 2.0, 8), whiteLimeMat);
+      wTrunk.position.set(tx, 1.3, 2.5);
+      const uTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 2.2, 8), postWoodMat);
+      uTrunk.position.set(tx, 3.3, 2.5);
+      const crown = new THREE.Mesh(new THREE.SphereGeometry(2.1, 8, 7), canopyGreen);
+      crown.position.set(tx, 5.2, 2.5);
+      crown.castShadow = true;
+      g.add(wTrunk, uTrunk, crown);
+    }
 
     g.add(cottage);
     collision.addRect(x - 8, z - 4, 7.4, 4.5);
@@ -1309,6 +1629,9 @@ export class LandmarksSystem {
     }
     if (this.cottageGlowMat) {
       this.cottageGlowMat.emissiveIntensity = 0.15 + intensity * 1.4;
+    }
+    if (this.memorialTileMat) {
+      this.memorialTileMat.emissiveIntensity = 0.55 + intensity * 1.5;
     }
   }
 

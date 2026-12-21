@@ -365,7 +365,7 @@ export class RoadSignsSystem {
       const dirZ = Math.cos(cw.angle);
       const rightX = -dirZ;
       const rightZ = dirX;
-      const edgeOff = cw.roadWidth * 0.5 + 0.65;
+      const edgeOff = cw.roadWidth * 0.5 + 2.38;
 
       // Sign facing oncoming traffic in +dir direction
       this.addSignPost(
@@ -426,10 +426,10 @@ export class RoadSignsSystem {
       const rightZ = dirX;
       const angle = Math.atan2(dirX, dirZ);
 
-      // Both approaches get A-17 Uwaga dzieci + B-33 (40)
+      // Both approaches get A-17 Uwaga dzieci + B-33 (40) positioned outside sidewalk
       this.addSignPost(
-        bestPt[0] + rightX * 4.5 - dirX * 26,
-        bestPt[1] + rightZ * 4.5 - dirZ * 26,
+        bestPt[0] + rightX * 6.0 - dirX * 26,
+        bestPt[1] + rightZ * 6.0 - dirZ * 26,
         angle + Math.PI,
         [
           { kind: 'A-17', w: 0.78, h: 0.72, y: 2.55 },
@@ -438,8 +438,8 @@ export class RoadSignsSystem {
         terrain
       );
       this.addSignPost(
-        bestPt[0] - rightX * 4.5 + dirX * 26,
-        bestPt[1] - rightZ * 4.5 + dirZ * 26,
+        bestPt[0] - rightX * 6.0 + dirX * 26,
+        bestPt[1] - rightZ * 6.0 + dirZ * 26,
         angle,
         [
           { kind: 'A-17', w: 0.78, h: 0.72, y: 2.55 },
@@ -518,7 +518,7 @@ export class RoadSignsSystem {
       placedD1.push([mp.x, mp.z]);
       const rx = -mp.dz;
       const rz = mp.dx;
-      const off = mp.w * 0.5 + 0.8;
+      const off = mp.w * 0.5 + 2.35;
       this.addSignPost(
         mp.x + rx * off,
         mp.z + rz * off,
@@ -602,8 +602,8 @@ export class RoadSignsSystem {
       const rx = -cSeg.dz;
       const rz = cSeg.dx;
       this.addSignPost(
-        cSeg.x + rx * 5.2,
-        cSeg.z + rz * 5.2,
+        cSeg.x + rx * 6.5,
+        cSeg.z + rz * 6.5,
         Math.atan2(cSeg.dx, cSeg.dz) + Math.PI,
         [{ kind: 'E-CENTRUM', w: 2.1, h: 0.94, y: 2.45 }],
         terrain,
@@ -619,8 +619,8 @@ export class RoadSignsSystem {
         const rx = -mSeg.dz;
         const rz = mSeg.dx;
         this.addSignPost(
-          mSeg.x - rx * 5.2,
-          mSeg.z - rz * 5.2,
+          mSeg.x - rx * 6.5,
+          mSeg.z - rz * 6.5,
           Math.atan2(-mSeg.dx, -mSeg.dz) + Math.PI,
           [{ kind: 'E-TOURIST', w: 2.1, h: 0.82, y: 2.4 }],
           terrain,
@@ -637,8 +637,8 @@ export class RoadSignsSystem {
         const rx = -kSeg.dz;
         const rz = kSeg.dx;
         this.addSignPost(
-          kSeg.x + rx * 5.2,
-          kSeg.z + rz * 5.2,
+          kSeg.x + rx * 6.5,
+          kSeg.z + rz * 6.5,
           Math.atan2(kSeg.dx, kSeg.dz) + Math.PI,
           [{ kind: 'E-KRZYZOWKA', w: 2.1, h: 0.82, y: 2.4 }],
           terrain,

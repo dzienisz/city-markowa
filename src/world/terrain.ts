@@ -242,10 +242,10 @@ export class TerrainSystem {
     // Async load real 4K Polish GUGiK Geoportal orthophoto tiles & composite inside boundary
     const half = size / 2;
     const tileDefs = [
-      { url: '/data/ortho_0_0.jpg', dx: 0, dy: 0 },
-      { url: '/data/ortho_1_0.jpg', dx: half, dy: 0 },
-      { url: '/data/ortho_0_1.jpg', dx: 0, dy: half },
-      { url: '/data/ortho_1_1.jpg', dx: half, dy: half },
+      { url: '/data/ortho_0_0.webp', dx: 0, dy: 0 },
+      { url: '/data/ortho_1_0.webp', dx: half, dy: 0 },
+      { url: '/data/ortho_0_1.webp', dx: 0, dy: half },
+      { url: '/data/ortho_1_1.webp', dx: half, dy: half },
     ];
 
     Promise.all(
@@ -355,7 +355,7 @@ export class TerrainSystem {
     this.terrainMat = new THREE.MeshStandardMaterial({
       map: tex,
       normalMap: grassMaps.normalMap,
-      normalScale: new THREE.Vector2(0.7, 0.7),
+      normalScale: new THREE.Vector2(1.05, 1.05),
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.02,
@@ -380,9 +380,15 @@ export class TerrainSystem {
           '#include <map_fragment>',
           `#include <map_fragment>
            float distCam = length(vTerrainWorldPos - cameraPosition);
-           float detailFade = 1.0 - smoothstep(24.0, 105.0, distCam);
-           vec3 detailSample = texture2D(uDetailMap, vTerrainWorldPos.xz * 0.14).rgb;
-           diffuseColor.rgb *= mix(vec3(1.0), detailSample * 1.38 + vec3(0.28), detailFade * 0.44);`
+           float detailFade = 1.0 - smoothstep(18.0, 95.0, distCam);
+           vec3 detailNear = texture2D(uDetailMap, vTerrainWorldPos.xz * 0.22).rgb;
+           vec3 detailMacro = texture2D(uDetailMap, vTerrainWorldPos.xz * 0.045).rgb;
+           vec3 mixedDetail = mix(detailMacro, detailNear, 0.65);
+           float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+           float chroma = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) - min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
+           float grassMask = smoothstep(0.08, 0.26, lum) * (1.0 - smoothstep(0.55, 0.78, lum)) * smoothstep(0.015, 0.12, chroma + max(0.0, diffuseColor.g - diffuseColor.r));
+           vec3 lushGreen = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.76, 1.2, 0.72), 0.54 * grassMask);
+           diffuseColor.rgb = mix(lushGreen, lushGreen * (mixedDetail * 1.32 + vec3(0.24)), detailFade * 0.54);`
         );
     };
 

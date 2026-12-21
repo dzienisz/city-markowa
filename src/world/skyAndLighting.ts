@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { TimeOfDay, WeatherType } from '../types';
 
 export interface MoodConfig {
@@ -146,7 +147,7 @@ const WEATHERS: Record<WeatherType, WeatherConfig> = {
 };
 
 export class SkyAndLightingSystem {
-  public readonly sunLight: THREE.DirectionalLight;
+  public readonly csm: CSM;
   public readonly hemiLight: THREE.HemisphereLight;
   public readonly skyMesh: THREE.Mesh;
   private readonly scene: THREE.Scene;
@@ -155,12 +156,19 @@ export class SkyAndLightingSystem {
   private readonly rainOffsets: Float32Array;
   private readonly rainDummy = new THREE.Object3D();
   private readonly rainCount = 1400;
+  private readonly patchedMaterials = new Set<THREE.Material>();
+  private readonly hookIds = new WeakMap<Function, number>();
+  private nextHookId = 1;
 
   private currentMood: TimeOfDay = 'afternoon';
   private currentWeather: WeatherType = 'clear';
   private sunOffset = new THREE.Vector3(95, 130, 75);
 
-  constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+  constructor(
+    scene: THREE.Scene,
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.PerspectiveCamera
+  ) {
     this.scene = scene;
 
     // PMREM environment reflection for realistic water, glass & metal sheen
@@ -173,19 +181,22 @@ export class SkyAndLightingSystem {
     this.hemiLight = new THREE.HemisphereLight(0x99c8f0, 0x5c6b43, 0.85);
     scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff3dc, 2.35);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 420;
-    const d = 70;
-    this.sunLight.shadow.camera.left = -d;
-    this.sunLight.shadow.camera.right = d;
-    this.sunLight.shadow.camera.top = d;
-    this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
-    scene.add(this.sunLight);
-    scene.add(this.sunLight.target);
+    // 3-cascade Cascaded Shadow Maps (sharp near player, wide village coverage)
+    this.csm = new CSM({
+      maxFar: 300,
+      cascades: 3,
+      mode: 'practical',
+      parent: scene,
+      shadowMapSize: 2048,
+      lightDirection: new THREE.Vector3(-95, -130, -75).normalize(),
+      lightIntensity: 2.35,
+      camera,
+      shadowBias: -0.0004,
+      lightNear: 1,
+      lightFar: 900,
+      lightMargin: 120,
+    });
+    this.csm.fade = true;
 
     const skyGeom = new THREE.SphereGeometry(5200, 32, 20);
     this.skyMat = new THREE.ShaderMaterial({
@@ -344,8 +355,13 @@ export class SkyAndLightingSystem {
     this.sunOffset.set(m.sunPos[0], m.sunPos[1], m.sunPos[2]);
     this.skyMat.uniforms.sunDir.value.copy(this.sunOffset).normalize();
 
-    this.sunLight.color.setHex(m.sunColor);
-    this.sunLight.intensity = m.sunIntensity * w.sunMult;
+    // CSM lightDirection points FROM sun TO ground
+    this.csm.lightDirection.copy(this.sunOffset).negate().normalize();
+    const intensity = m.sunIntensity * w.sunMult;
+    for (const light of this.csm.lights) {
+      light.color.setHex(m.sunColor);
+      light.intensity = intensity;
+    }
 
     this.hemiLight.color.setHex(m.hemiSky);
     this.hemiLight.groundColor.setHex(m.hemiGround);
@@ -384,15 +400,62 @@ export class SkyAndLightingSystem {
     };
   }
 
+  public setupSceneMaterials(root: THREE.Object3D): void {
+    const defaultCompile = THREE.Material.prototype.onBeforeCompile;
+    const defaultKeyFn = THREE.Material.prototype.customProgramCacheKey;
+
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!mat || this.patchedMaterials.has(mat)) continue;
+        const isLit =
+          mat instanceof THREE.MeshStandardMaterial ||
+          mat instanceof THREE.MeshPhysicalMaterial ||
+          mat instanceof THREE.MeshPhongMaterial ||
+          mat instanceof THREE.MeshLambertMaterial;
+        if (!isLit) continue;
+
+        this.patchedMaterials.add(mat);
+        const prev = mat.onBeforeCompile;
+        const hasPrev = Boolean(prev && prev !== defaultCompile);
+        const prevKeyFn =
+          mat.customProgramCacheKey && mat.customProgramCacheKey !== defaultKeyFn
+            ? mat.customProgramCacheKey.bind(mat)
+            : null;
+        let prevId = 0;
+        if (hasPrev) {
+          const hit = this.hookIds.get(prev);
+          if (hit !== undefined) {
+            prevId = hit;
+          } else {
+            prevId = this.nextHookId++;
+            this.hookIds.set(prev, prevId);
+          }
+        }
+
+        this.csm.setupMaterial(mat);
+        const csmHook = mat.onBeforeCompile;
+        mat.onBeforeCompile = function (shader, renderer) {
+          csmHook.call(this, shader, renderer);
+          if (hasPrev) {
+            prev.call(this, shader, renderer);
+          }
+        };
+        mat.customProgramCacheKey = () =>
+          `csm3-${prevKeyFn ? prevKeyFn() : `h${prevId}`}`;
+        mat.needsUpdate = true;
+      }
+    });
+  }
+
+  public handleResize(): void {
+    this.csm.updateFrustums();
+  }
+
   public update(playerPos: THREE.Vector3, elapsed = 0, dt = 0.016): void {
-    const sx = Math.round(playerPos.x / 2) * 2;
-    const sz = Math.round(playerPos.z / 2) * 2;
-    this.sunLight.target.position.set(sx, playerPos.y, sz);
-    this.sunLight.position.set(
-      sx + this.sunOffset.x,
-      playerPos.y + this.sunOffset.y,
-      sz + this.sunOffset.z
-    );
+    this.csm.camera.updateMatrixWorld();
+    this.csm.update();
     this.skyMesh.position.copy(playerPos);
     this.skyMat.uniforms.uTime.value = elapsed;
 

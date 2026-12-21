@@ -2,301 +2,16 @@ import * as THREE from 'three';
 import { TravelMode } from '../types';
 import { CollisionGrid } from '../world/buildings';
 import { TerrainSystem } from '../world/terrain';
-
-interface HumanParts {
-  root: THREE.Group;
-  bodyGroup: THREE.Group;
-  leftLegPivot: THREE.Group;
-  leftShinPivot: THREE.Group;
-  rightLegPivot: THREE.Group;
-  rightShinPivot: THREE.Group;
-  leftArmPivot: THREE.Group;
-  leftForearmPivot: THREE.Group;
-  rightArmPivot: THREE.Group;
-  rightForearmPivot: THREE.Group;
-  bikeGroup: THREE.Group;
-  frontWheel: THREE.Group;
-  rearWheel: THREE.Group;
-  bikeHeadlightMat: THREE.MeshStandardMaterial;
-}
-
-function buildBicycleMesh(): {
-  bikeGroup: THREE.Group;
-  frontWheel: THREE.Group;
-  rearWheel: THREE.Group;
-  headlightMat: THREE.MeshStandardMaterial;
-} {
-  const bikeGroup = new THREE.Group();
-  const frameMat = new THREE.MeshStandardMaterial({
-    color: 0xb91c1c,
-    metalness: 0.65,
-    roughness: 0.35,
-  });
-  const metalMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    metalness: 0.8,
-    roughness: 0.25,
-  });
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.88 });
-  const saddleMat = new THREE.MeshStandardMaterial({ color: 0x2b2019, roughness: 0.78 });
-  const headlightMat = new THREE.MeshStandardMaterial({
-    color: 0xfff8dc,
-    emissive: 0xffe082,
-    emissiveIntensity: 0.25,
-  });
-
-  const makeWheel = (zPos: number): THREE.Group => {
-    const wg = new THREE.Group();
-    wg.position.set(0, 0.35, zPos);
-    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.036, 8, 22), tireMat);
-    tire.rotation.y = Math.PI / 2;
-    tire.castShadow = true;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.014, 6, 20), metalMat);
-    rim.rotation.y = Math.PI / 2;
-    wg.add(tire, rim);
-    for (let i = 0; i < 6; i++) {
-      const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.62, 4), metalMat);
-      spoke.rotation.x = (i * Math.PI) / 6;
-      wg.add(spoke);
-    }
-    return wg;
-  };
-
-  const frontWheel = makeWheel(-0.56);
-  const rearWheel = makeWheel(0.54);
-  bikeGroup.add(frontWheel, rearWheel);
-
-  const addTube = (
-    a: [number, number, number],
-    b: [number, number, number],
-    r: number,
-    mat: THREE.Material
-  ): void => {
-    const va = new THREE.Vector3(...a);
-    const vb = new THREE.Vector3(...b);
-    const dir = new THREE.Vector3().subVectors(vb, va);
-    const len = dir.length();
-    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 8), mat);
-    cyl.position.copy(va).addScaledVector(dir, 0.5);
-    cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-    cyl.castShadow = true;
-    bikeGroup.add(cyl);
-  };
-
-  // Diamond frame
-  addTube([0, 0.36, 0.02], [0, 0.84, 0.14], 0.024, frameMat); // seat tube
-  addTube([0, 0.84, 0.14], [0, 0.78, -0.36], 0.024, frameMat); // top tube
-  addTube([0, 0.36, 0.02], [0, 0.78, -0.36], 0.026, frameMat); // down tube
-  addTube([0, 0.35, 0.54], [0, 0.82, 0.14], 0.016, frameMat); // seat stay
-  addTube([0, 0.35, 0.54], [0, 0.36, 0.02], 0.016, frameMat); // chain stay
-  addTube([0, 0.35, -0.56], [0, 1.0, -0.42], 0.022, metalMat); // fork & stem
-
-  // Handlebars
-  const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.54, 8), metalMat);
-  bar.rotation.z = Math.PI / 2;
-  bar.position.set(0, 1.0, -0.4);
-  bikeGroup.add(bar);
-
-  // Saddle & rear rack
-  const saddle = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.14, 4, 8), saddleMat);
-  saddle.rotation.x = Math.PI / 2;
-  saddle.scale.set(1.2, 1, 0.55);
-  saddle.position.set(0, 0.9, 0.16);
-  bikeGroup.add(saddle);
-
-  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), headlightMat);
-  lamp.position.set(0, 0.88, -0.46);
-  bikeGroup.add(lamp);
-
-  bikeGroup.visible = false;
-  return { bikeGroup, frontWheel, rearWheel, headlightMat };
-}
-
-function buildHumanCharacter(): HumanParts {
-  const root = new THREE.Group();
-  const bodyGroup = new THREE.Group();
-  root.add(bodyGroup);
-
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xf1c29b, roughness: 0.65 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: 0x3b2619, roughness: 0.85 });
-  const jacketMat = new THREE.MeshStandardMaterial({ color: 0x2d5e72, roughness: 0.72 });
-  const jacketTrimMat = new THREE.MeshStandardMaterial({ color: 0x1e3f4d, roughness: 0.78 });
-  const packMat = new THREE.MeshStandardMaterial({ color: 0xa87539, roughness: 0.82 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x2c3642, roughness: 0.84 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x422a1d, roughness: 0.86 });
-  const soleMat = new THREE.MeshStandardMaterial({ color: 0x1e1b18, roughness: 0.92 });
-  const scleraMat = new THREE.MeshStandardMaterial({ color: 0xfafafa, roughness: 0.3 });
-  const irisMat = new THREE.MeshStandardMaterial({ color: 0x243342, roughness: 0.2 });
-
-  const pelvis = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.16, 6, 12), pantsMat);
-  pelvis.rotation.z = Math.PI / 2;
-  pelvis.position.y = 0.89;
-  pelvis.castShadow = true;
-  bodyGroup.add(pelvis);
-
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 0.54, 14), jacketMat);
-  torso.scale.set(1.12, 1.0, 0.74);
-  torso.position.y = 1.18;
-  torso.castShadow = true;
-  bodyGroup.add(torso);
-
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.035, 8, 16), jacketTrimMat);
-  collar.rotation.x = Math.PI / 2;
-  collar.position.y = 1.44;
-  bodyGroup.add(collar);
-
-  const zipper = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.5, 6), jacketTrimMat);
-  zipper.position.set(0, 1.18, -0.145);
-  bodyGroup.add(zipper);
-
-  const pack = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.24, 6, 12), packMat);
-  pack.scale.set(1.15, 1.0, 0.72);
-  pack.position.set(0, 1.19, 0.18);
-  pack.castShadow = true;
-  bodyGroup.add(pack);
-
-  const packTop = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.14, 6, 10), jacketTrimMat);
-  packTop.rotation.z = Math.PI / 2;
-  packTop.position.set(0, 1.32, 0.18);
-  bodyGroup.add(packTop);
-
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.068, 0.11, 10), skinMat);
-  neck.position.y = 1.49;
-  bodyGroup.add(neck);
-
-  const headGroup = new THREE.Group();
-  headGroup.position.y = 1.64;
-  bodyGroup.add(headGroup);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 18, 14), skinMat);
-  head.scale.set(0.92, 1.08, 0.96);
-  head.castShadow = true;
-  headGroup.add(head);
-
-  const hairTop = new THREE.Mesh(
-    new THREE.SphereGeometry(0.13, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
-    hairMat
-  );
-  hairTop.scale.set(0.94, 1.05, 0.98);
-  hairTop.rotation.x = 0.18;
-  hairTop.position.set(0, 0.015, 0.01);
-  headGroup.add(hairTop);
-
-  const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), hairMat);
-  hairBack.scale.set(0.92, 0.95, 0.75);
-  hairBack.position.set(0, -0.01, 0.045);
-  headGroup.add(hairBack);
-
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), skinMat);
-  nose.scale.set(0.8, 1.1, 1.2);
-  nose.position.set(0, -0.01, -0.122);
-  headGroup.add(nose);
-
-  for (const side of [-1, 1]) {
-    const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), scleraMat);
-    sclera.position.set(side * 0.043, 0.015, -0.106);
-    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8), irisMat);
-    iris.position.set(side * 0.043, 0.015, -0.117);
-    const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.007, 0.028, 4, 6), hairMat);
-    brow.rotation.z = Math.PI / 2;
-    brow.position.set(side * 0.043, 0.042, -0.112);
-    headGroup.add(sclera, iris, brow);
-  }
-
-  const makeLeg = (xOff: number): { hipPivot: THREE.Group; shinPivot: THREE.Group } => {
-    const hipPivot = new THREE.Group();
-    hipPivot.position.set(xOff, 0.87, 0);
-
-    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.28, 6, 10), pantsMat);
-    thigh.position.y = -0.2;
-    thigh.castShadow = true;
-    hipPivot.add(thigh);
-
-    const shinPivot = new THREE.Group();
-    shinPivot.position.set(0, -0.41, 0);
-    hipPivot.add(shinPivot);
-
-    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), pantsMat);
-    shinPivot.add(knee);
-
-    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.28, 6, 10), pantsMat);
-    shin.position.y = -0.2;
-    shin.castShadow = true;
-    shinPivot.add(shin);
-
-    const bootUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.11, 6, 10), shoeMat);
-    bootUpper.rotation.x = Math.PI / 2;
-    bootUpper.position.set(0, -0.41, -0.045);
-    bootUpper.castShadow = true;
-    const bootSole = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.115, 4, 8), soleMat);
-    bootSole.rotation.x = Math.PI / 2;
-    bootSole.scale.set(1.0, 1.0, 0.45);
-    bootSole.position.set(0, -0.445, -0.045);
-    shinPivot.add(bootUpper, bootSole);
-
-    bodyGroup.add(hipPivot);
-    return { hipPivot, shinPivot };
-  };
-
-  const leftLeg = makeLeg(-0.105);
-  const rightLeg = makeLeg(0.105);
-
-  const makeArm = (xOff: number): { armPivot: THREE.Group; forearmPivot: THREE.Group } => {
-    const armPivot = new THREE.Group();
-    armPivot.position.set(xOff, 1.39, 0);
-
-    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.066, 10, 8), jacketMat);
-    armPivot.add(shoulder);
-
-    const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.19, 6, 10), jacketMat);
-    upperArm.position.y = -0.14;
-    upperArm.castShadow = true;
-    armPivot.add(upperArm);
-
-    const forearmPivot = new THREE.Group();
-    forearmPivot.position.set(0, -0.27, 0);
-    armPivot.add(forearmPivot);
-
-    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), jacketMat);
-    forearmPivot.add(elbow);
-
-    const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.18, 6, 10), jacketMat);
-    forearm.position.y = -0.13;
-    forearm.castShadow = true;
-    forearmPivot.add(forearm);
-
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 8), skinMat);
-    hand.scale.set(0.85, 1.15, 0.75);
-    hand.position.y = -0.26;
-    forearmPivot.add(hand);
-
-    bodyGroup.add(armPivot);
-    return { armPivot, forearmPivot };
-  };
-
-  const leftArm = makeArm(-0.265);
-  const rightArm = makeArm(0.265);
-
-  const bike = buildBicycleMesh();
-  root.add(bike.bikeGroup);
-
-  return {
-    root,
-    bodyGroup,
-    leftLegPivot: leftLeg.hipPivot,
-    leftShinPivot: leftLeg.shinPivot,
-    rightLegPivot: rightLeg.hipPivot,
-    rightShinPivot: rightLeg.shinPivot,
-    leftArmPivot: leftArm.armPivot,
-    leftForearmPivot: leftArm.forearmPivot,
-    rightArmPivot: rightArm.armPivot,
-    rightForearmPivot: rightArm.forearmPivot,
-    bikeGroup: bike.bikeGroup,
-    frontWheel: bike.frontWheel,
-    rearWheel: bike.rearWheel,
-    bikeHeadlightMat: bike.headlightMat,
-  };
-}
+import {
+  BicycleParts,
+  buildBicycleModel,
+  buildCarModel,
+  buildHumanModel,
+  buildUfoModel,
+  CarParts,
+  HumanParts,
+  UfoParts,
+} from './playerModels';
 
 export class HumanController {
   public readonly position = new THREE.Vector3(0, 0, 0);
@@ -306,18 +21,30 @@ export class HumanController {
   public cameraDistance = 5.6;
   public travelMode: TravelMode = 'walk';
 
-  private readonly parts: HumanParts;
+  private readonly human: HumanParts;
+  private readonly bike: BicycleParts;
+  private readonly ufo: UfoParts;
+  private readonly car: CarParts;
   private readonly terrain: TerrainSystem;
   private readonly collision: CollisionGrid;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly domElement: HTMLElement;
 
   private velocityY = 0;
+  private walkVelX = 0;
+  private walkVelZ = 0;
   private bikeSpeed = 0;
+  private carSpeed = 0;
+  private smoothSteer = 0;
+  private ufoTiltPitch = 0;
+  private ufoTiltRoll = 0;
   private droneAlt = 38;
+  private nightGlowLevel = 0;
+
   private isGrounded = true;
   private strideTime = 0;
   private pedalTime = 0;
+  private hoverClock = 0;
   private charHeading = 0;
   private isDragging = false;
   private lastPointerX = 0;
@@ -328,6 +55,10 @@ export class HumanController {
   private currentSpeedMs = 0;
 
   private readonly keys = new Set<string>();
+  private virtualForward = 0;
+  private virtualRight = 0;
+  private virtualAscend = 0;
+  private activeTouchId: number | null = null;
   private readonly smoothCamPos = new THREE.Vector3();
   private readonly smoothLookAt = new THREE.Vector3();
   private camInitialized = false;
@@ -349,8 +80,16 @@ export class HumanController {
     this.collision = collision;
     this.onBoundaryHit = onBoundaryHit;
 
-    this.parts = buildHumanCharacter();
-    scene.add(this.parts.root);
+    this.human = buildHumanModel();
+    this.bike = buildBicycleModel();
+    this.human.root.add(this.bike.bikeGroup);
+    scene.add(this.human.root);
+
+    this.ufo = buildUfoModel();
+    scene.add(this.ufo.ufoGroup);
+
+    this.car = buildCarModel();
+    scene.add(this.car.carGroup);
 
     this.bindEvents();
   }
@@ -359,42 +98,82 @@ export class HumanController {
     this.inputLocked = locked;
     if (locked) {
       this.keys.clear();
+      this.virtualForward = 0;
+      this.virtualRight = 0;
+      this.virtualAscend = 0;
       this.isDragging = false;
+      this.activeTouchId = null;
       if (document.pointerLockElement === this.domElement) {
         document.exitPointerLock();
       }
     }
   }
 
+  public setVirtualInput(forward: number, right: number, ascend: number): void {
+    this.virtualForward = THREE.MathUtils.clamp(forward, -1, 1);
+    this.virtualRight = THREE.MathUtils.clamp(right, -1, 1);
+    this.virtualAscend = THREE.MathUtils.clamp(ascend, -1, 1);
+  }
+
+  private syncVisibility(): void {
+    const showHuman =
+      (this.travelMode === 'walk' || this.travelMode === 'bike') && !this.isFirstPerson;
+    this.human.root.visible = showHuman;
+    this.bike.bikeGroup.visible = this.travelMode === 'bike' && !this.isFirstPerson;
+    this.human.helmetGroup.visible = this.travelMode === 'bike';
+    this.ufo.ufoGroup.visible = this.travelMode === 'drone' && !this.isFirstPerson;
+    this.car.carGroup.visible = this.travelMode === 'car' && !this.isFirstPerson;
+  }
+
   public setTravelMode(mode: TravelMode): void {
     const prev = this.travelMode;
     this.travelMode = mode;
     this.bikeSpeed = 0;
+    this.carSpeed = 0;
+    this.walkVelX = 0;
+    this.walkVelZ = 0;
+    this.smoothSteer = 0;
 
     if (mode === 'drone') {
       const ground = this.terrain.getHeightAt(this.position.x, this.position.z);
       this.droneAlt = Math.max(ground + 24, this.position.y + 18);
-      this.parts.root.visible = false;
-      this.parts.bikeGroup.visible = false;
-      this.pitch = THREE.MathUtils.clamp(this.pitch, -1.25, 0.45);
+      this.position.y = this.droneAlt;
+      this.pitch = THREE.MathUtils.clamp(this.pitch, -1.15, 0.45);
       if (prev !== 'drone') {
-        this.pitch = -0.35;
+        this.pitch = -0.28;
       }
+      this.ufoTiltPitch = 0;
+      this.ufoTiltRoll = 0;
     } else {
-      const ground = this.terrain.getHeightAt(this.position.x, this.position.z);
-      this.position.y = ground;
+      const radius = mode === 'car' ? 1.65 : mode === 'bike' ? 0.72 : 0.55;
+      const clamped = this.terrain.clampToMarkowa(this.position.x, this.position.z, 6.0);
+      const resolved = this.collision.resolveCircle(clamped.x, clamped.z, radius);
+      const ground = this.terrain.getHeightAt(resolved.x, resolved.z);
+      this.position.set(resolved.x, ground, resolved.z);
       this.velocityY = 0;
       this.isGrounded = true;
-      this.parts.root.visible = !this.isFirstPerson;
-      this.parts.bikeGroup.visible = mode === 'bike';
-      this.parts.bodyGroup.position.set(0, 0, 0);
-      this.parts.bodyGroup.rotation.set(0, 0, 0);
-      this.camInitialized = false;
+      this.human.bodyGroup.position.set(0, 0, 0);
+      this.human.bodyGroup.rotation.set(0, 0, 0);
+      this.human.headGroup.rotation.set(0, 0, 0);
+      this.human.leftFootPivot.rotation.set(0, 0, 0);
+      this.human.rightFootPivot.rotation.set(0, 0, 0);
+      this.human.root.position.copy(this.position);
+      this.human.root.rotation.set(0, this.charHeading, 0);
+      this.car.carGroup.position.copy(this.position);
+      this.car.carGroup.rotation.set(0, this.charHeading, 0);
     }
+
+    this.camInitialized = false;
+    this.syncVisibility();
   }
 
   public setNightGlow(intensity: number): void {
-    this.parts.bikeHeadlightMat.emissiveIntensity = 0.25 + intensity * 2.8;
+    this.nightGlowLevel = intensity;
+    this.bike.headlightMat.emissiveIntensity = 0.35 + intensity * 2.8;
+    this.car.headlightMat.emissiveIntensity = 0.35 + intensity * 3.0;
+    this.car.headlightBeam.intensity = intensity * 14.0;
+    this.ufo.beamMat.opacity = 0.12 + intensity * 0.18;
+    this.ufo.engineMat.emissiveIntensity = 1.4 + intensity * 1.4;
   }
 
   public getSpeedKmh(): number {
@@ -411,9 +190,8 @@ export class HumanController {
 
   public toggleCameraMode(): boolean {
     this.isFirstPerson = !this.isFirstPerson;
-    if (this.travelMode !== 'drone') {
-      this.parts.root.visible = !this.isFirstPerson;
-    }
+    this.camInitialized = false;
+    this.syncVisibility();
     return this.isFirstPerson;
   }
 
@@ -441,7 +219,6 @@ export class HumanController {
       }
 
       const pullBack = 58.0;
-      // Rotate pull-back direction slightly (0.38 rad) for a dramatic 3/4 diagonal overview
       const rot = 0.38;
       const cosR = Math.cos(rot);
       const sinR = Math.sin(rot);
@@ -463,26 +240,35 @@ export class HumanController {
       const horiz = Math.hypot(toX, toZ) || 1;
 
       this.yaw = Math.atan2(-toX, -toZ);
-      this.pitch = THREE.MathUtils.clamp(Math.atan2(toY, horiz), -1.2, 0.4);
+      this.pitch = THREE.MathUtils.clamp(Math.atan2(toY, horiz), -1.15, 0.4);
       this.charHeading = this.yaw;
       this.velocityY = 0;
       this.bikeSpeed = 0;
+      this.carSpeed = 0;
       this.camInitialized = false;
+      this.ufo.ufoGroup.position.copy(this.position);
+      this.ufo.ufoGroup.rotation.set(0, this.charHeading, 0);
       return;
     }
 
+    const radius = this.travelMode === 'car' ? 1.65 : 0.6;
     const clamped = this.terrain.clampToMarkowa(x, z, 6.0);
-    const resolved = this.collision.resolveCircle(clamped.x, clamped.z, 0.55);
+    const resolved = this.collision.resolveCircle(clamped.x, clamped.z, radius);
     const y = this.terrain.getHeightAt(resolved.x, resolved.z);
     this.position.set(resolved.x, y, resolved.z);
     this.droneAlt = y + 32;
     this.yaw = facingYaw;
     this.charHeading = facingYaw;
     this.velocityY = 0;
+    this.walkVelX = 0;
+    this.walkVelZ = 0;
     this.bikeSpeed = 0;
+    this.carSpeed = 0;
     this.isGrounded = true;
-    this.parts.root.position.copy(this.position);
-    this.parts.root.rotation.y = this.charHeading;
+    this.human.root.position.copy(this.position);
+    this.human.root.rotation.set(0, this.charHeading, 0);
+    this.car.carGroup.position.copy(this.position);
+    this.car.carGroup.rotation.set(0, this.charHeading, 0);
     this.camInitialized = false;
   }
 
@@ -524,7 +310,7 @@ export class HumanController {
         this.yaw -= e.movementX * 0.0028;
         this.pitch = THREE.MathUtils.clamp(
           this.pitch - e.movementY * 0.0024,
-          -1.25,
+          -1.2,
           0.75
         );
       } else if (this.isDragging) {
@@ -533,25 +319,71 @@ export class HumanController {
         this.lastPointerX = e.clientX;
         this.lastPointerY = e.clientY;
         this.yaw -= dx * 0.005;
-        this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.004, -1.25, 0.75);
+        this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.004, -1.2, 0.75);
       }
     });
 
     this.domElement.addEventListener(
       'wheel',
       (e) => {
-        if (this.inputLocked || this.isFirstPerson || this.travelMode === 'drone') return;
+        if (this.inputLocked || this.isFirstPerson) return;
+        const maxDist = this.travelMode === 'drone' ? 24.0 : 14.0;
         this.cameraDistance = THREE.MathUtils.clamp(
-          this.cameraDistance + e.deltaY * 0.004,
+          this.cameraDistance + e.deltaY * 0.005,
           2.6,
-          14.0
+          maxDist
         );
       },
       { passive: true }
     );
+
+    // Single-finger touch camera orbit (mobile / tablet)
+    this.domElement.addEventListener(
+      'touchstart',
+      (e) => {
+        if (this.inputLocked || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        this.activeTouchId = t.identifier;
+        this.lastPointerX = t.clientX;
+        this.lastPointerY = t.clientY;
+      },
+      { passive: true }
+    );
+    this.domElement.addEventListener(
+      'touchmove',
+      (e) => {
+        if (this.inputLocked || this.activeTouchId === null) return;
+        for (let i = 0; i < e.touches.length; i++) {
+          const t = e.touches[i];
+          if (t.identifier === this.activeTouchId) {
+            e.preventDefault();
+            const dx = t.clientX - this.lastPointerX;
+            const dy = t.clientY - this.lastPointerY;
+            this.lastPointerX = t.clientX;
+            this.lastPointerY = t.clientY;
+            this.yaw -= dx * 0.006;
+            this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.005, -1.2, 0.75);
+            break;
+          }
+        }
+      },
+      { passive: false }
+    );
+    const endTouch = (e: TouchEvent) => {
+      if (this.activeTouchId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === this.activeTouchId) {
+          this.activeTouchId = null;
+          break;
+        }
+      }
+    };
+    this.domElement.addEventListener('touchend', endTouch, { passive: true });
+    this.domElement.addEventListener('touchcancel', endTouch, { passive: true });
   }
 
   public update(dt: number): void {
+    this.hoverClock += dt;
     if (!this.inputLocked && this.keys.has('KeyQ')) {
       this.yaw += 1.9 * dt;
     }
@@ -563,6 +395,8 @@ export class HumanController {
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveForward -= 1;
       if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveRight += 1;
       if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveRight -= 1;
+      moveForward = THREE.MathUtils.clamp(moveForward + this.virtualForward, -1, 1);
+      moveRight = THREE.MathUtils.clamp(moveRight + this.virtualRight, -1, 1);
     }
 
     this.sprinting =
@@ -571,6 +405,11 @@ export class HumanController {
 
     if (this.travelMode === 'drone') {
       this.updateDrone(dt, moveForward, moveRight);
+      return;
+    }
+
+    if (this.travelMode === 'car') {
+      this.updateCar(dt, moveForward, moveRight);
       return;
     }
 
@@ -592,11 +431,12 @@ export class HumanController {
   }
 
   private updateWalk(dt: number, moveForward: number, moveRight: number): void {
-    const isMoving = moveForward !== 0 || moveRight !== 0;
-    const speed = this.sprinting ? 13.5 : 5.2;
-    this.currentSpeedMs = isMoving ? speed : 0;
+    const isInput = moveForward !== 0 || moveRight !== 0;
+    const targetSpeed = this.sprinting ? 13.5 : 5.2;
 
-    if (isMoving) {
+    let targetVX = 0;
+    let targetVZ = 0;
+    if (isInput) {
       const len = Math.hypot(moveForward, moveRight);
       const nf = moveForward / len;
       const nr = moveRight / len;
@@ -605,25 +445,42 @@ export class HumanController {
       const rightX = Math.cos(this.yaw);
       const rightZ = -Math.sin(this.yaw);
 
-      const dirX = fwdX * nf + rightX * nr;
-      const dirZ = fwdZ * nf + rightZ * nr;
+      targetVX = (fwdX * nf + rightX * nr) * targetSpeed;
+      targetVZ = (fwdZ * nf + rightZ * nr) * targetSpeed;
+    }
 
+    const accel = isInput ? 12.0 : 14.0;
+    const blend = Math.min(1, dt * accel);
+    this.walkVelX = THREE.MathUtils.lerp(this.walkVelX, targetVX, blend);
+    this.walkVelZ = THREE.MathUtils.lerp(this.walkVelZ, targetVZ, blend);
+
+    const speed = Math.hypot(this.walkVelX, this.walkVelZ);
+    this.currentSpeedMs = speed > 0.15 ? speed : 0;
+
+    if (speed > 0.08) {
       const resolved = this.collision.resolveCircle(
-        this.position.x + dirX * speed * dt,
-        this.position.z + dirZ * speed * dt,
+        this.position.x + this.walkVelX * dt,
+        this.position.z + this.walkVelZ * dt,
         0.55
       );
       const clamped = this.terrain.clampToMarkowa(resolved.x, resolved.z, 4.5);
       this.checkBoundaryToast(clamped.hitBoundary);
-
       this.position.x = clamped.x;
       this.position.z = clamped.z;
 
-      const targetHeading = Math.atan2(-dirX, -dirZ);
+      const targetHeading = Math.atan2(-this.walkVelX, -this.walkVelZ);
       let diff = targetHeading - this.charHeading;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       this.charHeading += diff * Math.min(1, dt * 12);
+      // Subtle anticipatory head look into turns
+      this.human.headGroup.rotation.y = THREE.MathUtils.clamp(diff * 0.4, -0.4, 0.4);
+    } else {
+      this.human.headGroup.rotation.y = THREE.MathUtils.lerp(
+        this.human.headGroup.rotation.y,
+        0,
+        Math.min(1, dt * 8)
+      );
     }
 
     if (!this.inputLocked && this.keys.has('Space') && this.isGrounded) {
@@ -644,30 +501,39 @@ export class HumanController {
       this.position.y = groundY;
     }
 
+    const isMoving = speed > 0.35;
     this.movingOnGround = isMoving && this.isGrounded;
-    this.animateWalk(dt, isMoving);
+    this.animateWalk(dt, speed);
 
-    this.parts.root.position.copy(this.position);
-    this.parts.root.rotation.set(0, this.isFirstPerson ? this.yaw : this.charHeading, 0);
-    this.updateFollowCamera(dt);
+    this.human.root.position.copy(this.position);
+    this.human.root.rotation.set(0, this.isFirstPerson ? this.yaw : this.charHeading, 0);
+    this.updateFollowCamera(dt, 1.55, this.cameraDistance);
   }
 
   private updateBike(dt: number, moveForward: number, moveRight: number): void {
-    const maxBike = this.sprinting ? 23.0 : 16.5;
+    const maxBike = this.sprinting ? 24.0 : 16.5;
+    const braking = !this.inputLocked && (this.keys.has('Space') || moveForward < 0);
+
     if (moveForward > 0) {
       this.bikeSpeed = Math.min(maxBike, this.bikeSpeed + 18 * dt);
+    } else if (!this.inputLocked && this.keys.has('Space')) {
+      this.bikeSpeed *= Math.max(0, 1 - 10 * dt);
     } else if (moveForward < 0) {
-      this.bikeSpeed = Math.max(-5.0, this.bikeSpeed - 22 * dt);
+      this.bikeSpeed = Math.max(-5.5, this.bikeSpeed - 22 * dt);
     } else {
-      this.bikeSpeed *= Math.max(0, 1 - 3.2 * dt);
+      this.bikeSpeed *= Math.max(0, 1 - 2.6 * dt);
       if (Math.abs(this.bikeSpeed) < 0.15) this.bikeSpeed = 0;
     }
 
-    const turnRate = 1.9 * Math.min(1, 0.35 + Math.abs(this.bikeSpeed) / 10);
+    const targetSteer = -moveRight * 0.42;
+    this.smoothSteer = THREE.MathUtils.lerp(this.smoothSteer, targetSteer, Math.min(1, dt * 11));
+    this.bike.steerGroup.rotation.y = this.smoothSteer;
+
+    const turnRate = 1.95 * Math.min(1, 0.32 + Math.abs(this.bikeSpeed) / 9);
     if (moveRight !== 0) {
       this.charHeading -= moveRight * turnRate * dt * (this.bikeSpeed >= -0.1 ? 1 : -1);
       if (!this.isDragging && document.pointerLockElement !== this.domElement) {
-        this.yaw -= moveRight * turnRate * 0.65 * dt;
+        this.yaw -= moveRight * turnRate * 0.68 * dt;
       }
     }
 
@@ -687,44 +553,71 @@ export class HumanController {
     }
 
     const groundY = this.terrain.getHeightAt(this.position.x, this.position.z);
+    const frontGroundY = this.terrain.getHeightAt(
+      this.position.x + fwdX * 0.56,
+      this.position.z + fwdZ * 0.56
+    );
+    const rearGroundY = this.terrain.getHeightAt(
+      this.position.x - fwdX * 0.56,
+      this.position.z - fwdZ * 0.56
+    );
+    const slopePitch = Math.atan2(frontGroundY - rearGroundY, 1.12);
     this.position.y = groundY;
 
-    // Animate seated cyclist & spinning bicycle wheels
+    // Spin wheels, crankset & counter-rotate pedals so they stay level
     const wheelRot = (this.bikeSpeed * dt) / 0.35;
-    this.parts.frontWheel.rotation.x -= wheelRot;
-    this.parts.rearWheel.rotation.x -= wheelRot;
-    this.pedalTime += (this.bikeSpeed * dt) * 1.4;
+    this.bike.frontWheel.rotation.x -= wheelRot;
+    this.bike.rearWheel.rotation.x -= wheelRot;
+    this.pedalTime += this.bikeSpeed * dt * 1.45;
+    this.bike.crankGroup.rotation.x = -this.pedalTime;
+    this.bike.leftPedal.rotation.x = this.pedalTime;
+    this.bike.rightPedal.rotation.x = this.pedalTime;
+
+    this.bike.taillightMat.emissiveIntensity =
+      braking && Math.abs(this.bikeSpeed) > 0.2
+        ? 2.4
+        : 0.4 + this.nightGlowLevel * 1.4;
 
     const {
       bodyGroup,
+      headGroup,
       leftLegPivot,
       leftShinPivot,
+      leftFootPivot,
       rightLegPivot,
       rightShinPivot,
+      rightFootPivot,
       leftArmPivot,
       leftForearmPivot,
       rightArmPivot,
       rightForearmPivot,
-    } = this.parts;
+    } = this.human;
 
-    bodyGroup.position.set(0, 0.14, 0.14);
-    bodyGroup.rotation.set(0.32, 0, 0);
-    leftArmPivot.rotation.set(0.85, 0, 0);
-    rightArmPivot.rotation.set(0.85, 0, 0);
-    leftForearmPivot.rotation.set(0.25, 0, 0);
-    rightForearmPivot.rotation.set(0.25, 0, 0);
+    bodyGroup.position.set(0, 0.16, 0.16);
+    bodyGroup.rotation.set(0.36, this.smoothSteer * 0.14, 0);
+    headGroup.rotation.set(-0.24, this.smoothSteer * 0.45, 0);
 
+    // Hands gripping turned handlebars
+    leftArmPivot.rotation.set(0.86 - this.smoothSteer * 0.22, 0.06, 0);
+    rightArmPivot.rotation.set(0.86 + this.smoothSteer * 0.22, -0.06, 0);
+    leftForearmPivot.rotation.set(0.32, 0, 0);
+    rightForearmPivot.rotation.set(0.32, 0, 0);
+
+    // Pedaling legs synced with crank phase
     const pL = Math.sin(this.pedalTime);
     const pR = Math.sin(this.pedalTime + Math.PI);
-    leftLegPivot.rotation.x = 0.85 + pL * 0.35;
-    leftShinPivot.rotation.x = -1.1 - pL * 0.25;
-    rightLegPivot.rotation.x = 0.85 + pR * 0.35;
-    rightShinPivot.rotation.x = -1.1 - pR * 0.25;
+    leftLegPivot.rotation.x = 0.88 + pL * 0.42;
+    leftShinPivot.rotation.x = -1.08 - pL * 0.34;
+    leftFootPivot.rotation.x = 0.22 - pL * 0.12;
+    rightLegPivot.rotation.x = 0.88 + pR * 0.42;
+    rightShinPivot.rotation.x = -1.08 - pR * 0.34;
+    rightFootPivot.rotation.x = 0.22 - pR * 0.12;
 
-    this.parts.root.position.copy(this.position);
-    const bankAngle = moveRight * -0.14 * Math.min(1, Math.abs(this.bikeSpeed) / 10);
-    this.parts.root.rotation.set(0, this.charHeading, bankAngle);
-    this.updateFollowCamera(dt);
+    this.human.root.position.copy(this.position);
+    const bankAngle =
+      moveRight * -0.18 * Math.min(1, Math.abs(this.bikeSpeed) / 11);
+    this.human.root.rotation.set(slopePitch, this.charHeading, bankAngle);
+    this.updateFollowCamera(dt, 1.5, Math.max(4.4, this.cameraDistance));
   }
 
   private updateDrone(dt: number, moveForward: number, moveRight: number): void {
@@ -736,6 +629,7 @@ export class HumanController {
     if (!this.inputLocked) {
       if (this.keys.has('Space')) asc += 1;
       if (this.keys.has('KeyC') || this.keys.has('ControlLeft')) asc -= 1;
+      asc = THREE.MathUtils.clamp(asc + this.virtualAscend, -1, 1);
     }
 
     if (isMoving) {
@@ -758,33 +652,199 @@ export class HumanController {
     this.currentSpeedMs = isMoving ? speed : 0;
     this.droneAlt += asc * (this.sprinting ? 45 : 24) * dt;
     const groundY = this.terrain.getHeightAt(this.position.x, this.position.z);
-    this.droneAlt = THREE.MathUtils.clamp(this.droneAlt, groundY + 3.5, groundY + 280);
+    this.droneAlt = THREE.MathUtils.clamp(this.droneAlt, groundY + 4.5, groundY + 280);
     this.position.y = this.droneAlt;
+
+    // Animate UFO saucer, glowing ring, and alien pilot inside dome
+    this.ufo.lightRing.rotation.y += dt * 1.9;
+    this.ufo.alienGroup.rotation.y = Math.sin(this.hoverClock * 1.3) * 0.28;
+    this.ufo.alienGroup.position.y = 0.28 + Math.sin(this.hoverClock * 3.1) * 0.025;
+
+    const targetTiltPitch = -moveForward * (this.sprinting ? 0.22 : 0.14);
+    const targetTiltRoll = -moveRight * (this.sprinting ? 0.24 : 0.15);
+    this.ufoTiltPitch = THREE.MathUtils.lerp(this.ufoTiltPitch, targetTiltPitch, Math.min(1, dt * 8));
+    this.ufoTiltRoll = THREE.MathUtils.lerp(this.ufoTiltRoll, targetTiltRoll, Math.min(1, dt * 8));
+
+    const hoverY = this.droneAlt + Math.sin(this.hoverClock * 2.4) * 0.16;
+    this.ufo.ufoGroup.position.set(this.position.x, hoverY, this.position.z);
+    this.ufo.ufoGroup.rotation.order = 'YXZ';
+    this.ufo.ufoGroup.rotation.set(this.ufoTiltPitch, this.yaw, this.ufoTiltRoll);
 
     const fwdX = -Math.sin(this.yaw);
     const fwdZ = -Math.cos(this.yaw);
-    const horiz = Math.cos(this.pitch) * 18;
-    const lookY = this.droneAlt + Math.sin(this.pitch) * 18;
-    this.camera.position.copy(this.position);
-    this.camera.lookAt(
-      this.position.x + fwdX * horiz,
-      lookY,
-      this.position.z + fwdZ * horiz
-    );
+
+    if (this.isFirstPerson) {
+      const horiz = Math.cos(this.pitch) * 18;
+      const lookY = this.droneAlt + Math.sin(this.pitch) * 18;
+      this.camera.position.copy(this.position);
+      this.camera.lookAt(
+        this.position.x + fwdX * horiz,
+        lookY,
+        this.position.z + fwdZ * horiz
+      );
+      return;
+    }
+
+    const ufoCamDist = Math.max(7.8, this.cameraDistance + 2.4);
+    const horizDist = Math.cos(this.pitch) * ufoCamDist;
+    const vertOff = -Math.sin(this.pitch) * ufoCamDist + 1.9;
+    const desiredX = this.position.x - fwdX * horizDist;
+    const desiredZ = this.position.z - fwdZ * horizDist;
+    const desiredGround = this.terrain.getHeightAt(desiredX, desiredZ);
+    const desiredY = Math.max(desiredGround + 1.4, hoverY + vertOff);
+
+    const targetLookX = this.position.x + fwdX * 2.5;
+    const targetLookY = hoverY + 0.35 + Math.sin(this.pitch) * 2.2;
+    const targetLookZ = this.position.z + fwdZ * 2.5;
+
+    if (!this.camInitialized) {
+      this.smoothCamPos.set(desiredX, desiredY, desiredZ);
+      this.smoothLookAt.set(targetLookX, targetLookY, targetLookZ);
+      this.camInitialized = true;
+    } else {
+      const k = Math.min(1, dt * 10);
+      this.smoothCamPos.lerp(new THREE.Vector3(desiredX, desiredY, desiredZ), k);
+      this.smoothLookAt.lerp(new THREE.Vector3(targetLookX, targetLookY, targetLookZ), k);
+    }
+
+    this.camera.position.copy(this.smoothCamPos);
+    this.camera.lookAt(this.smoothLookAt);
   }
 
-  private animateWalk(dt: number, isMoving: boolean): void {
+  private updateCar(dt: number, moveForward: number, moveRight: number): void {
+    const maxCar = this.sprinting ? 26.0 : 16.0; // ~94 km/h sprint / ~58 km/h cruise
+    const handbrake = !this.inputLocked && this.keys.has('Space');
+    const isBraking = handbrake || (moveForward < 0 && this.carSpeed > 0.25);
+
+    if (handbrake) {
+      const sign = Math.sign(this.carSpeed);
+      this.carSpeed = Math.max(0, Math.abs(this.carSpeed) - 34 * dt) * sign;
+    } else if (moveForward > 0) {
+      this.carSpeed = Math.min(maxCar, this.carSpeed + 14.5 * dt);
+    } else if (moveForward < 0) {
+      const decel = this.carSpeed > 0 ? 28.0 : 9.5;
+      this.carSpeed = Math.max(-7.0, this.carSpeed - decel * dt);
+    } else {
+      this.carSpeed *= Math.max(0, 1 - 1.9 * dt);
+      if (Math.abs(this.carSpeed) < 0.12) this.carSpeed = 0;
+    }
+
+    // Steer front wheels smoothly
+    const targetSteer = -moveRight * 0.44;
+    this.smoothSteer = THREE.MathUtils.lerp(this.smoothSteer, targetSteer, Math.min(1, dt * 9));
+    this.car.frontLeftSteer.rotation.y = this.smoothSteer;
+    this.car.frontRightSteer.rotation.y = this.smoothSteer;
+
+    if (Math.abs(this.carSpeed) > 0.15) {
+      const steerFactor = Math.min(1, Math.abs(this.carSpeed) / 6.5);
+      const turnDir = this.carSpeed >= 0 ? 1 : -1;
+      const dYaw = -moveRight * 1.65 * steerFactor * turnDir * dt;
+      this.charHeading += dYaw;
+      if (!this.isDragging && document.pointerLockElement !== this.domElement) {
+        this.yaw += dYaw * 0.85;
+      }
+    }
+
+    this.currentSpeedMs = this.carSpeed;
+    this.movingOnGround = Math.abs(this.carSpeed) > 0.4;
+
+    const fwdX = -Math.sin(this.charHeading);
+    const fwdZ = -Math.cos(this.charHeading);
+    const rightX = Math.cos(this.charHeading);
+    const rightZ = -Math.sin(this.charHeading);
+
+    if (Math.abs(this.carSpeed) > 0.05) {
+      const nextX = this.position.x + fwdX * this.carSpeed * dt;
+      const nextZ = this.position.z + fwdZ * this.carSpeed * dt;
+      const resolved = this.collision.resolveCircle(nextX, nextZ, 1.65);
+      if (Math.hypot(resolved.x - nextX, resolved.z - nextZ) > 0.08) {
+        this.carSpeed *= 0.4;
+      }
+      const clamped = this.terrain.clampToMarkowa(resolved.x, resolved.z, 6.0);
+      this.checkBoundaryToast(clamped.hitBoundary);
+      this.position.x = clamped.x;
+      this.position.z = clamped.z;
+    }
+
+    // 4-wheel terrain sampling for realistic pitch & roll on Podkarpackie hills
+    const yFL = this.terrain.getHeightAt(
+      this.position.x + fwdX * 1.28 - rightX * 0.82,
+      this.position.z + fwdZ * 1.28 - rightZ * 0.82
+    );
+    const yFR = this.terrain.getHeightAt(
+      this.position.x + fwdX * 1.28 + rightX * 0.82,
+      this.position.z + fwdZ * 1.28 + rightZ * 0.82
+    );
+    const yRL = this.terrain.getHeightAt(
+      this.position.x - fwdX * 1.24 - rightX * 0.82,
+      this.position.z - fwdZ * 1.24 - rightZ * 0.82
+    );
+    const yRR = this.terrain.getHeightAt(
+      this.position.x - fwdX * 1.24 + rightX * 0.82,
+      this.position.z - fwdZ * 1.24 + rightZ * 0.82
+    );
+
+    const avgY = (yFL + yFR + yRL + yRR) * 0.25;
+    const terrainPitch = Math.atan2((yFL + yFR) * 0.5 - (yRL + yRR) * 0.5, 2.52);
+    const terrainRoll = Math.atan2((yFL + yRL) * 0.5 - (yFR + yRR) * 0.5, 1.64);
+    const bodyCornerRoll = -moveRight * 0.045 * Math.min(1, Math.abs(this.carSpeed) / 14);
+
+    this.position.y = avgY;
+    this.car.carGroup.position.copy(this.position);
+    this.car.carGroup.rotation.order = 'YXZ';
+    this.car.carGroup.rotation.set(terrainPitch, this.charHeading, terrainRoll);
+    this.car.chassisGroup.rotation.z = THREE.MathUtils.lerp(
+      this.car.chassisGroup.rotation.z,
+      bodyCornerRoll,
+      Math.min(1, dt * 8)
+    );
+
+    // Roll all 4 wheels (radius = 0.34m)
+    const wheelDelta = (this.carSpeed * dt) / 0.34;
+    this.car.frontLeftWheel.rotation.x -= wheelDelta;
+    this.car.frontRightWheel.rotation.x -= wheelDelta;
+    this.car.rearLeftWheel.rotation.x -= wheelDelta;
+    this.car.rearRightWheel.rotation.x -= wheelDelta;
+
+    // Brake & reverse lights
+    this.car.brakeLightMat.emissiveIntensity = isBraking
+      ? 2.8
+      : 0.35 + this.nightGlowLevel * 1.1;
+    this.car.reverseLightMat.emissiveIntensity = this.carSpeed < -0.25 ? 2.4 : 0.0;
+
+    if (this.isFirstPerson) {
+      const eyeY = this.position.y + 1.38;
+      const camX = this.position.x + fwdX * 0.35;
+      const camZ = this.position.z + fwdZ * 0.35;
+      const lookFwdX = -Math.sin(this.yaw);
+      const lookFwdZ = -Math.cos(this.yaw);
+      const horiz = Math.cos(this.pitch) * 12;
+      this.camera.position.set(camX, eyeY, camZ);
+      this.camera.lookAt(
+        camX + lookFwdX * horiz,
+        eyeY + Math.sin(this.pitch) * 12,
+        camZ + lookFwdZ * horiz
+      );
+      return;
+    }
+
+    this.updateFollowCamera(dt, 1.45, Math.max(7.4, this.cameraDistance + 1.8));
+  }
+
+  private animateWalk(dt: number, speed: number): void {
     const {
       bodyGroup,
       leftLegPivot,
       leftShinPivot,
+      leftFootPivot,
       rightLegPivot,
       rightShinPivot,
+      rightFootPivot,
       leftArmPivot,
       leftForearmPivot,
       rightArmPivot,
       rightForearmPivot,
-    } = this.parts;
+    } = this.human;
 
     bodyGroup.position.x = 0;
     bodyGroup.position.z = 0;
@@ -792,8 +852,10 @@ export class HumanController {
     if (!this.isGrounded) {
       leftLegPivot.rotation.x = 0.35;
       leftShinPivot.rotation.x = -0.55;
+      leftFootPivot.rotation.x = 0.2;
       rightLegPivot.rotation.x = -0.25;
       rightShinPivot.rotation.x = -0.35;
+      rightFootPivot.rotation.x = 0.15;
       leftArmPivot.rotation.x = -0.45;
       leftForearmPivot.rotation.x = 0.55;
       rightArmPivot.rotation.x = -0.45;
@@ -802,33 +864,39 @@ export class HumanController {
       return;
     }
 
-    if (isMoving) {
-      const freq = this.sprinting ? 12.2 : 7.6;
-      const amp = this.sprinting ? 0.78 : 0.52;
-      const kneeAmp = this.sprinting ? 1.0 : 0.65;
+    if (speed > 0.35) {
+      const fastRatio = THREE.MathUtils.clamp((speed - 5.2) / 8.0, 0, 1);
+      const freq = THREE.MathUtils.lerp(7.6, 12.2, fastRatio);
+      const amp = THREE.MathUtils.lerp(0.52, 0.78, fastRatio);
+      const kneeAmp = THREE.MathUtils.lerp(0.65, 1.0, fastRatio);
       this.strideTime += dt * freq;
       const s = Math.sin(this.strideTime);
+      const c = Math.cos(this.strideTime);
 
       leftLegPivot.rotation.x = s * amp;
       rightLegPivot.rotation.x = -s * amp;
-      leftShinPivot.rotation.x = -Math.max(0, -Math.cos(this.strideTime)) * kneeAmp - 0.08;
-      rightShinPivot.rotation.x = -Math.max(0, Math.cos(this.strideTime)) * kneeAmp - 0.08;
+      leftShinPivot.rotation.x = -Math.max(0, -c) * kneeAmp - 0.08;
+      rightShinPivot.rotation.x = -Math.max(0, c) * kneeAmp - 0.08;
+      leftFootPivot.rotation.x = -s * 0.22;
+      rightFootPivot.rotation.x = s * 0.22;
 
       leftArmPivot.rotation.x = -s * amp * 0.78;
       rightArmPivot.rotation.x = s * amp * 0.78;
-      leftForearmPivot.rotation.x = (this.sprinting ? 0.85 : 0.38) + Math.max(0, -s) * 0.25;
-      rightForearmPivot.rotation.x = (this.sprinting ? 0.85 : 0.38) + Math.max(0, s) * 0.25;
+      leftForearmPivot.rotation.x = THREE.MathUtils.lerp(0.38, 0.85, fastRatio) + Math.max(0, -s) * 0.25;
+      rightForearmPivot.rotation.x = THREE.MathUtils.lerp(0.38, 0.85, fastRatio) + Math.max(0, s) * 0.25;
 
-      bodyGroup.position.y = Math.abs(Math.cos(this.strideTime)) * (this.sprinting ? 0.07 : 0.038);
-      bodyGroup.rotation.x = this.sprinting ? 0.14 : 0.04;
-      bodyGroup.rotation.y = s * (this.sprinting ? 0.08 : 0.045);
+      bodyGroup.position.y = Math.abs(c) * THREE.MathUtils.lerp(0.038, 0.07, fastRatio);
+      bodyGroup.rotation.x = THREE.MathUtils.lerp(0.04, 0.14, fastRatio);
+      bodyGroup.rotation.y = s * THREE.MathUtils.lerp(0.045, 0.08, fastRatio);
     } else {
-      const idleBreath = performance.now() * 0.0022;
+      const idleBreath = this.hoverClock * 2.2;
       const lerp = Math.min(1, dt * 10);
       leftLegPivot.rotation.x *= 1 - lerp;
       rightLegPivot.rotation.x *= 1 - lerp;
       leftShinPivot.rotation.x *= 1 - lerp;
       rightShinPivot.rotation.x *= 1 - lerp;
+      leftFootPivot.rotation.x *= 1 - lerp;
+      rightFootPivot.rotation.x *= 1 - lerp;
       leftArmPivot.rotation.x *= 1 - lerp;
       rightArmPivot.rotation.x *= 1 - lerp;
       leftForearmPivot.rotation.x = THREE.MathUtils.lerp(leftForearmPivot.rotation.x, 0.16, lerp);
@@ -839,7 +907,7 @@ export class HumanController {
     }
   }
 
-  private updateFollowCamera(dt: number): void {
+  private updateFollowCamera(dt: number, lookHeight: number, dist: number): void {
     const fwdX = -Math.sin(this.yaw);
     const fwdZ = -Math.cos(this.yaw);
 
@@ -856,7 +924,6 @@ export class HumanController {
       return;
     }
 
-    const dist = this.travelMode === 'bike' ? Math.max(4.4, this.cameraDistance) : this.cameraDistance;
     const horizDist = Math.cos(this.pitch) * dist;
     const vertOff = -Math.sin(this.pitch) * dist + 1.75;
 
@@ -866,7 +933,7 @@ export class HumanController {
     const desiredY = Math.max(desiredGround + 0.75, this.position.y + vertOff);
 
     const targetLookX = this.position.x + fwdX * 1.2;
-    const targetLookY = this.position.y + 1.55;
+    const targetLookY = this.position.y + lookHeight;
     const targetLookZ = this.position.z + fwdZ * 1.2;
 
     if (!this.camInitialized) {

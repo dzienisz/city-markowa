@@ -20,7 +20,23 @@ export interface HudCallbacks {
   onTeleportCoords: (x: number, z: number, targetX: number, targetZ: number) => void;
   onSetWaypointCoords: (x: number | null, z: number | null) => void;
   onModalStateChange: (isOpen: boolean) => void;
+  onVirtualInput: (forward: number, right: number, ascend: number) => void;
 }
+
+const LANDMARK_PHOTOS: Record<string, { src: string; caption: string }> = {
+  'muzeum-ulmow': {
+    src: '/images/muzeum.webp',
+    caption: 'Muzeum Polaków Ratujących Żydów podczas II wojny światowej im. Rodziny Ulmów w Markowej (fot. Wikimedia Commons)',
+  },
+  'kosciol-sw-doroty': {
+    src: '/images/kosciol.webp',
+    caption: 'Kościół parafialny pw. św. Doroty w Markowej (fot. Wikimedia Commons)',
+  },
+  'skansen-markowa': {
+    src: '/images/skansen.webp',
+    caption: 'Zagroda-Muzeum Wsi Markowa — Skansen (fot. Wikimedia Commons)',
+  },
+};
 
 const TIMELINE_EVENTS = [
   {
@@ -110,6 +126,9 @@ export class HudSystem {
   private readonly muteBtnEl: HTMLButtonElement;
   private readonly guideDrawerEl: HTMLElement;
   private readonly storyModalEl: HTMLElement;
+  private readonly storyPhotoWrapEl: HTMLElement;
+  private readonly storyPhotoEl: HTMLImageElement;
+  private readonly storyPhotoCaptionEl: HTMLElement;
   private readonly storyEraEl: HTMLElement;
   private readonly storyTitleEl: HTMLElement;
   private readonly storyBodyEl: HTMLElement;
@@ -214,7 +233,7 @@ export class HudSystem {
         <span class="ctrl-item"><strong>WASD</strong> ruch</span>
         <span class="ctrl-item"><strong>Shift</strong> szybko</span>
         <span class="ctrl-item"><strong>Spacja/C</strong> góra/dół</span>
-        <span class="ctrl-item"><strong>1/2/3</strong> pieszo/rower/dron</span>
+        <span class="ctrl-item"><strong>1/2/3/4</strong> pieszo/rower/UFO/auto</span>
         <span class="ctrl-item"><strong>Mysz</strong> obrót</span>
         <span class="ctrl-item"><strong>E</strong> historia</span>
       </div>
@@ -223,7 +242,8 @@ export class HudSystem {
         <div class="mode-group glass-panel">
           <button class="mode-btn active" id="mode-walk" title="Spacer pieszo [1]">🚶 1</button>
           <button class="mode-btn" id="mode-bike" title="Rower [2]">🚲 2</button>
-          <button class="mode-btn" id="mode-drone" title="Dron [3]">🛸 3</button>
+          <button class="mode-btn" id="mode-drone" title="Statek UFO [3]">🛸 3</button>
+          <button class="mode-btn" id="mode-car" title="Samochód [4]">🚗 4</button>
         </div>
         <button class="hud-btn hud-btn-accent" id="btn-guide">📍 Przewodnik [M]</button>
         <button class="hud-btn" id="btn-camera" title="Przełącz kamerę [V]">🎥 3. os. [V]</button>
@@ -263,8 +283,25 @@ export class HudSystem {
         </div>
       </aside>
 
+      <div class="touch-controls hud-interactive" id="touch-controls" aria-label="Sterowanie dotykowe">
+        <div class="touch-dpad">
+          <button class="touch-btn up" data-vkey="fwd" aria-label="Naprzód">▲</button>
+          <button class="touch-btn left" data-vkey="left" aria-label="W lewo">◀</button>
+          <button class="touch-btn right" data-vkey="right" aria-label="W prawo">▶</button>
+          <button class="touch-btn down" data-vkey="back" aria-label="Do tyłu">▼</button>
+        </div>
+        <div class="touch-vert">
+          <button class="touch-btn" data-vkey="up" aria-label="W górę">⬆</button>
+          <button class="touch-btn" data-vkey="down" aria-label="W dół">⬇</button>
+        </div>
+      </div>
+
       <div class="story-modal-backdrop hud-interactive" id="story-modal">
         <div class="story-modal">
+          <div class="story-photo-wrap" id="story-photo-wrap" style="display:none;">
+            <img class="story-photo" id="story-photo" alt="" loading="lazy" />
+            <div class="story-photo-caption" id="story-photo-caption"></div>
+          </div>
           <span class="era-badge" id="story-era"></span>
           <h2 id="story-title"></h2>
           <p id="story-body"></p>
@@ -320,6 +357,9 @@ export class HudSystem {
     this.muteBtnEl = root.querySelector('#btn-mute')!;
     this.guideDrawerEl = root.querySelector('#guide-drawer')!;
     this.storyModalEl = root.querySelector('#story-modal')!;
+    this.storyPhotoWrapEl = root.querySelector('#story-photo-wrap')!;
+    this.storyPhotoEl = root.querySelector('#story-photo')!;
+    this.storyPhotoCaptionEl = root.querySelector('#story-photo-caption')!;
     this.storyEraEl = root.querySelector('#story-era')!;
     this.storyTitleEl = root.querySelector('#story-title')!;
     this.storyBodyEl = root.querySelector('#story-body')!;
@@ -334,6 +374,7 @@ export class HudSystem {
       walk: root.querySelector('#mode-walk')!,
       bike: root.querySelector('#mode-bike')!,
       drone: root.querySelector('#mode-drone')!,
+      car: root.querySelector('#mode-car')!,
     };
 
     this.populateGuideList();
@@ -504,6 +545,7 @@ export class HudSystem {
     this.modeBtns.walk.addEventListener('click', () => this.selectMode('walk'));
     this.modeBtns.bike.addEventListener('click', () => this.selectMode('bike'));
     this.modeBtns.drone.addEventListener('click', () => this.selectMode('drone'));
+    this.modeBtns.car.addEventListener('click', () => this.selectMode('car'));
 
     this.cameraBtnEl.addEventListener('click', () => {
       const fp = this.callbacks.onToggleCamera();
@@ -558,6 +600,43 @@ export class HudSystem {
     });
 
     root.querySelector('#btn-close-story')!.addEventListener('click', () => this.closeStory());
+
+    // Mobile touch D-pad & altitude buttons
+    const activeTouchKeys = new Set<string>();
+    const emitVirtual = () => {
+      const fwd = (activeTouchKeys.has('fwd') ? 1 : 0) - (activeTouchKeys.has('back') ? 1 : 0);
+      const right = (activeTouchKeys.has('right') ? 1 : 0) - (activeTouchKeys.has('left') ? 1 : 0);
+      const asc = (activeTouchKeys.has('up') ? 1 : 0) - (activeTouchKeys.has('down') ? 1 : 0);
+      this.callbacks.onVirtualInput(fwd, right, asc);
+    };
+    root.querySelectorAll('#touch-controls .touch-btn').forEach((btn) => {
+      const key = btn.getAttribute('data-vkey');
+      if (!key) return;
+      const press = (e: Event) => {
+        e.preventDefault();
+        activeTouchKeys.add(key);
+        btn.classList.add('pressed');
+        emitVirtual();
+      };
+      const release = (e: Event) => {
+        e.preventDefault();
+        if (activeTouchKeys.delete(key)) {
+          btn.classList.remove('pressed');
+          emitVirtual();
+        }
+      };
+      btn.addEventListener('pointerdown', press);
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('pointerleave', release);
+    });
+    window.addEventListener('blur', () => {
+      if (activeTouchKeys.size > 0) {
+        activeTouchKeys.clear();
+        root.querySelectorAll('#touch-controls .touch-btn.pressed').forEach((b) => b.classList.remove('pressed'));
+        emitVirtual();
+      }
+    });
 
     const setZoomIndex = (next: number): void => {
       this.zoomIndex = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, next));
@@ -740,6 +819,8 @@ export class HudSystem {
         this.selectMode('bike');
       } else if (e.code === 'Digit3') {
         this.selectMode('drone');
+      } else if (e.code === 'Digit4') {
+        this.selectMode('car');
       } else if (e.code === 'KeyV') {
         const fp = this.callbacks.onToggleCamera();
         this.updateCameraLabel(fp);
@@ -809,6 +890,16 @@ export class HudSystem {
   public openStory(lm: LandmarkData): void {
     this.markDiscovered(lm);
     this.isStoryOpen = true;
+    const photo = LANDMARK_PHOTOS[lm.id];
+    if (photo) {
+      this.storyPhotoEl.src = photo.src;
+      this.storyPhotoEl.alt = lm.name;
+      this.storyPhotoCaptionEl.textContent = photo.caption;
+      this.storyPhotoWrapEl.style.display = 'block';
+    } else {
+      this.storyPhotoWrapEl.style.display = 'none';
+      this.storyPhotoEl.removeAttribute('src');
+    }
     this.storyEraEl.textContent = lm.era;
     this.storyTitleEl.textContent = lm.name;
     this.storyBodyEl.textContent = lm.fullHistory;

@@ -244,9 +244,9 @@ export function createStuccoPBR(
   drawFallbackBase();
   drawWallArchitecturalOverlay(ctx, bctx, ectx, baseHex, isTimber, withWindows, fClamp);
 
-  const norUrl = isTimber ? '/textures/wall_wood_nor.jpg' : '/textures/wall_plaster_nor.jpg';
-  const roughUrl = isTimber ? '/textures/wall_wood_rough.jpg' : '/textures/wall_plaster_rough.jpg';
-  const diffUrl = isTimber ? '/textures/wall_wood_diff.jpg' : '/textures/wall_plaster_diff.jpg';
+  const norUrl = isTimber ? '/textures/wall_wood_nor.webp' : '/textures/wall_plaster_nor.webp';
+  const roughUrl = isTimber ? '/textures/wall_wood_rough.webp' : '/textures/wall_plaster_rough.webp';
+  const diffUrl = isTimber ? '/textures/wall_wood_diff.webp' : '/textures/wall_plaster_diff.webp';
 
   const normalMap = loadPhotoTexture(norUrl, false, 1, 1);
   const roughnessMap = loadPhotoTexture(roughUrl, false, 1, 1);
@@ -340,8 +340,8 @@ export function createRoofTilePBR(
         ? 'roof_slate'
         : 'roof_metal';
 
-  const normalMap = loadPhotoTexture(`/textures/${slugPrefix}_nor.jpg`, false, 1, 1);
-  const roughnessMap = loadPhotoTexture(`/textures/${slugPrefix}_rough.jpg`, false, 1, 1);
+  const normalMap = loadPhotoTexture(`/textures/${slugPrefix}_nor.webp`, false, 1, 1);
+  const roughnessMap = loadPhotoTexture(`/textures/${slugPrefix}_rough.webp`, false, 1, 1);
 
   if (style === 'metal') {
     // Corrugated metal tinted with authentic Polish roof colors (dark brown, forest green, graphite)
@@ -352,7 +352,7 @@ export function createRoofTilePBR(
     const pair = finalizePair(c, undefined, 1, 1, undefined, normalMap, roughnessMap);
     cache.set(key, pair);
 
-    loadImage(`/textures/${slugPrefix}_diff.jpg`)
+    loadImage(`/textures/${slugPrefix}_diff.webp`)
       .then((img) => {
         ctx.save();
         ctx.drawImage(img, 0, 0, S, S);
@@ -370,7 +370,7 @@ export function createRoofTilePBR(
   }
 
   // Real un-tinted or gently matched Poly Haven tile/slate photo
-  const map = loadPhotoTexture(`/textures/${slugPrefix}_diff.jpg`, true, 1, 1);
+  const map = loadPhotoTexture(`/textures/${slugPrefix}_diff.webp`, true, 1, 1);
   const pair: PBRTexturePair = { map, normalMap, roughnessMap };
   cache.set(key, pair);
   return pair;
@@ -381,9 +381,9 @@ export function createBrickPBR(baseHex = '#9b3e2e'): PBRTexturePair {
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const map = loadPhotoTexture('/textures/wall_brick_diff.jpg', true, 2, 2);
-  const normalMap = loadPhotoTexture('/textures/wall_brick_nor.jpg', false, 2, 2);
-  const roughnessMap = loadPhotoTexture('/textures/wall_brick_rough.jpg', false, 2, 2);
+  const map = loadPhotoTexture('/textures/wall_brick_diff.webp', true, 2, 2);
+  const normalMap = loadPhotoTexture('/textures/wall_brick_nor.webp', false, 2, 2);
+  const roughnessMap = loadPhotoTexture('/textures/wall_brick_rough.webp', false, 2, 2);
 
   const pair: PBRTexturePair = { map, normalMap, roughnessMap };
   cache.set(key, pair);
@@ -395,9 +395,9 @@ export function loadSidewalkPBR(): PBRTexturePair {
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const map = loadPhotoTexture('/textures/sidewalk_paver_diff.jpg', true, 1, 1);
-  const normalMap = loadPhotoTexture('/textures/sidewalk_paver_nor.jpg', false, 1, 1);
-  const roughnessMap = loadPhotoTexture('/textures/sidewalk_paver_rough.jpg', false, 1, 1);
+  const map = loadPhotoTexture('/textures/sidewalk_paver_diff.webp', true, 1, 1);
+  const normalMap = loadPhotoTexture('/textures/sidewalk_paver_nor.webp', false, 1, 1);
+  const roughnessMap = loadPhotoTexture('/textures/sidewalk_paver_rough.webp', false, 1, 1);
   const pair: PBRTexturePair = { map, normalMap, roughnessMap };
   cache.set(key, pair);
   return pair;
@@ -405,8 +405,8 @@ export function loadSidewalkPBR(): PBRTexturePair {
 
 export function loadAsphaltPBRMaps(): { normalMap: THREE.Texture; roughnessMap: THREE.Texture } {
   return {
-    normalMap: loadPhotoTexture('/textures/road_asphalt_nor.jpg', false, 1, 1),
-    roughnessMap: loadPhotoTexture('/textures/road_asphalt_rough.jpg', false, 1, 1),
+    normalMap: loadPhotoTexture('/textures/road_asphalt_nor.webp', false, 1, 1),
+    roughnessMap: loadPhotoTexture('/textures/road_asphalt_rough.webp', false, 1, 1),
   };
 }
 
@@ -415,47 +415,90 @@ export function loadGrassPBRMaps(): {
   normalMap: THREE.Texture;
 } {
   return {
-    detailMap: loadPhotoTexture('/textures/ground_grass_diff.jpg', true, 1, 1),
-    normalMap: loadPhotoTexture('/textures/ground_grass_nor.jpg', false, 180, 180),
+    detailMap: loadPhotoTexture('/textures/ground_grass_diff.webp', true, 1, 1),
+    normalMap: loadPhotoTexture('/textures/ground_grass_nor.webp', false, 180, 180),
   };
 }
 
 export function createCortenPBR(): PBRTexturePair {
-  const key = 'corten';
+  const key = 'corten_v2';
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const [c, ctx] = makeCanvas(256, 256);
-  const [b, bctx] = makeCanvas(256, 256);
+  const S = 512;
+  const [c, ctx] = makeCanvas(S, S);
+  const [b, bctx] = makeCanvas(S, S);
 
-  ctx.fillStyle = '#8b4528';
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = '#7e3b1f';
+  ctx.fillRect(0, 0, S, S);
   bctx.fillStyle = '#808080';
-  bctx.fillRect(0, 0, 256, 256);
+  bctx.fillRect(0, 0, S, S);
 
-  for (let i = 0; i < 900; i++) {
-    const x = (i * 61) % 256;
-    const y = (i * 113) % 256;
-    const w = 6 + (i % 14);
-    const h = 4 + ((i * 7) % 10);
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(166, 86, 40, 0.24)' : 'rgba(72, 32, 18, 0.22)';
-    ctx.fillRect(x, y, w, h);
-    bctx.fillStyle = i % 2 === 0 ? '#989898' : '#6c6c6c';
-    bctx.fillRect(x, y, w, h);
+  // Distinct vertical rectangular weathering-steel panels (as seen on Muzeum Ulmów)
+  const cols = 4;
+  const rows = 4;
+  const pw = S / cols;
+  const ph = S / rows;
+  const tones = ['#853e21', '#77351a', '#914626', '#6e3018', '#8b4223', '#7c391d'];
+
+  for (let r = 0; r < rows; r++) {
+    for (let col = 0; col < cols; col++) {
+      const px = col * pw;
+      const py = r * ph;
+      ctx.fillStyle = tones[(r * 5 + col * 3) % tones.length];
+      ctx.fillRect(px, py, pw, ph);
+
+      // Vertical rust patina streaks inside each panel
+      for (let s = 0; s < 22; s++) {
+        const sx = px + ((s * 29 + col * 17) % (pw - 6));
+        const sy = py + ((s * 13 + r * 19) % Math.floor(ph * 0.5));
+        const sh = 18 + ((s * 11) % Math.floor(ph * 0.65));
+        ctx.fillStyle = s % 2 === 0 ? 'rgba(48, 18, 8, 0.16)' : 'rgba(168, 84, 38, 0.14)';
+        ctx.fillRect(sx, sy, 3 + (s % 4), Math.min(sh, py + ph - sy));
+        bctx.fillStyle = s % 2 === 0 ? '#727272' : '#8e8e8e';
+        bctx.fillRect(sx, sy, 3, Math.min(sh, py + ph - sy));
+      }
+
+      // Crisp dark shadow seam between panels
+      ctx.strokeStyle = 'rgba(28, 12, 6, 0.65)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(px + 1, py + 1, pw - 2, ph - 2);
+      bctx.strokeStyle = '#242424';
+      bctx.lineWidth = 3;
+      bctx.strokeRect(px + 1, py + 1, pw - 2, ph - 2);
+    }
   }
 
-  ctx.strokeStyle = 'rgba(30, 15, 8, 0.5)';
-  ctx.lineWidth = 2;
-  bctx.strokeStyle = '#303030';
-  bctx.lineWidth = 2;
-  for (let p = 0; p < 256; p += 64) {
-    ctx.strokeRect(p, 0, 64, 128);
-    ctx.strokeRect(p, 128, 64, 128);
-    bctx.strokeRect(p, 0, 64, 128);
-    bctx.strokeRect(p, 128, 64, 128);
+  const pair = finalizePair(c, b, 1, 1);
+  cache.set(key, pair);
+  return pair;
+}
+
+export function createGranitePBR(): PBRTexturePair {
+  const key = 'granite';
+  const existing = cache.get(key);
+  if (existing) return existing;
+
+  const S = 512;
+  const [c, ctx] = makeCanvas(S, S);
+  const [b, bctx] = makeCanvas(S, S);
+
+  ctx.fillStyle = '#5a5f66';
+  ctx.fillRect(0, 0, S, S);
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, S, S);
+
+  for (let i = 0; i < 14000; i++) {
+    const x = (i * 73 + (i % 19) * 7) % S;
+    const y = (i * 139 + (i % 23) * 11) % S;
+    const tone = i % 5 === 0 ? '#9fa5ad' : i % 3 === 0 ? '#32363b' : '#737982';
+    ctx.fillStyle = tone;
+    ctx.fillRect(x, y, 2, 2);
+    bctx.fillStyle = i % 2 === 0 ? '#9c9c9c' : '#646464';
+    bctx.fillRect(x, y, 2, 2);
   }
 
-  const pair = finalizePair(c, b, 2, 2);
+  const pair = finalizePair(c, b, 3, 2);
   cache.set(key, pair);
   return pair;
 }

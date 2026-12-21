@@ -1,4 +1,4 @@
-import { WaterwayData } from '../types';
+import { TravelMode, WaterwayData } from '../types';
 
 export class SpatialSoundscape {
   private ctx: AudioContext | null = null;
@@ -163,7 +163,8 @@ export class SpatialSoundscape {
     pz: number,
     isMovingGround: boolean,
     isSprinting: boolean,
-    isBike: boolean,
+    travelMode: TravelMode,
+    speedKmh: number,
     isNight: boolean,
     isRain: boolean,
     churchDist: number
@@ -211,12 +212,28 @@ export class SpatialSoundscape {
       this.playChurchBell();
     }
 
-    // 5. Footsteps / gentle bike tick
-    if (isMovingGround) {
-      const stepPeriod = isBike ? 0.26 : isSprinting ? 0.3 : 0.46;
+    // 5. Footsteps / bike tick / subtle car engine / soft UFO hum
+    if (travelMode === 'drone') {
+      if (elapsed - this.lastStepTime > 0.24) {
+        this.lastStepTime = elapsed;
+        const f = 148 + Math.sin(elapsed * 2.5) * 14 + Math.min(80, speedKmh * 0.4);
+        this.playTone(f, f * 1.03, 0.22, 0.011, 'sine', 0);
+      }
+    } else if (isMovingGround) {
+      const stepPeriod =
+        travelMode === 'car'
+          ? 0.09
+          : travelMode === 'bike'
+            ? 0.26
+            : isSprinting
+              ? 0.3
+              : 0.46;
       if (elapsed - this.lastStepTime > stepPeriod) {
         this.lastStepTime = elapsed;
-        if (isBike) {
+        if (travelMode === 'car') {
+          const engFreq = 58 + Math.min(90, speedKmh * 0.85);
+          this.playTone(engFreq, engFreq * 0.96, 0.09, 0.014, 'triangle', 0);
+        } else if (travelMode === 'bike') {
           this.playTone(280, 140, 0.04, 0.016, 'triangle', 0);
         } else {
           this.playTone(135, 65, 0.06, 0.03, 'triangle', 0);

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import './style.css';
@@ -8,6 +9,7 @@ import { MarkowaData } from './types';
 import { TerrainSystem } from './world/terrain';
 import { RoadsAndWaterSystem } from './world/roadsAndWater';
 import { RoadSignsSystem } from './world/roadSigns';
+import { FencesSystem } from './world/fences';
 import { BuildingsSystem } from './world/buildings';
 import { TreesSystem } from './world/trees';
 import { LandmarksSystem } from './world/landmarks';
@@ -96,6 +98,23 @@ async function bootstrap(): Promise<void> {
   );
   const composer = new EffectComposer(renderer, renderTarget);
   composer.addPass(new RenderPass(scene, camera));
+  const gtaoPass = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
+  gtaoPass.output = GTAOPass.OUTPUT.Default;
+  gtaoPass.blendIntensity = 0.62;
+  gtaoPass.updateGtaoMaterial({
+    radius: 0.75,
+    distanceExponent: 1.5,
+    thickness: 1.2,
+    samples: 12,
+  });
+  gtaoPass.updatePdMaterial({
+    lumaPhi: 10,
+    depthPhi: 2,
+    normalPhi: 3,
+    radius: 6,
+    samples: 8,
+  });
+  composer.addPass(gtaoPass);
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(window.innerWidth, window.innerHeight),
     0.22,
@@ -105,7 +124,7 @@ async function bootstrap(): Promise<void> {
   composer.addPass(bloomPass);
   composer.addPass(new OutputPass());
 
-  const sky = new SkyAndLightingSystem(scene, renderer);
+  const sky = new SkyAndLightingSystem(scene, renderer, camera);
   const terrain = new TerrainSystem(data, renderer.capabilities.getMaxAnisotropy());
   scene.add(terrain.group);
 
@@ -115,6 +134,9 @@ async function bootstrap(): Promise<void> {
 
   const roadSigns = new RoadSignsSystem(data, terrain, roadsAndWater.crosswalks);
   scene.add(roadSigns.group);
+
+  const fences = new FencesSystem(data, terrain);
+  scene.add(fences.group);
 
   const buildings = new BuildingsSystem(data, terrain);
   scene.add(buildings.group);
@@ -144,6 +166,9 @@ async function bootstrap(): Promise<void> {
     buildings.collision,
     () => hud.showBoundaryWarning()
   );
+
+  // Patch all lit scene materials (world + player models) for 3-cascade CSM
+  sky.setupSceneMaterials(scene);
 
   const churchLm = data.landmarks.find((l) => l.id === 'kosciol-sw-doroty') || data.landmarks[0];
   player.teleportTo(
@@ -194,6 +219,9 @@ async function bootstrap(): Promise<void> {
     onModalStateChange: (isOpen) => {
       player.setInputLocked(isOpen);
     },
+    onVirtualInput: (forward, right, ascend) => {
+      player.setVirtualInput(forward, right, ascend);
+    },
   });
 
   window.addEventListener('resize', () => {
@@ -203,6 +231,8 @@ async function bootstrap(): Promise<void> {
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
     composer.setSize(w, h);
+    gtaoPass.setSize(w, h);
+    sky.handleResize();
   });
 
   loader.setProgress(100, 'Gotowe!');
@@ -229,13 +259,15 @@ async function bootstrap(): Promise<void> {
       player.position.x - churchLm.x,
       player.position.z - churchLm.z
     );
+    const speedKmh = player.getSpeedKmh();
     soundscape.update(
       elapsed,
       player.position.x,
       player.position.z,
       player.isMovingOnGround(),
       player.isSprinting(),
-      player.travelMode === 'bike',
+      player.travelMode,
+      speedKmh,
       skyState.mood === 'night',
       skyState.weatherConfig.isRain,
       churchDist
@@ -256,7 +288,7 @@ async function bootstrap(): Promise<void> {
       player.position.z,
       player.yaw,
       altitudeMeters,
-      player.getSpeedKmh(),
+      speedKmh,
       plaque
     );
 

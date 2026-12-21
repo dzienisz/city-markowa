@@ -10,6 +10,7 @@
     "enrich-places": "node scripts/enrich-markowa-places.mjs",
     "fetch-pbr": "node scripts/fetch-pbr-textures.mjs",
     "enrich-gugik": "python3 scripts/enrich-gugik-data.py",
+    "enrich-details": "node scripts/enrich-markowa-details.mjs",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"

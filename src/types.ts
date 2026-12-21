@@ -2,7 +2,7 @@ export type TimeOfDay = 'morning' | 'afternoon' | 'sunset' | 'night';
 
 export type WeatherType = 'clear' | 'mist' | 'rain' | 'autumn';
 
-export type TravelMode = 'walk' | 'bike' | 'drone';
+export type TravelMode = 'walk' | 'bike' | 'drone' | 'car';
 
 export type RoadKind = 'main' | 'local' | 'service' | 'path';
 
@@ -49,6 +49,17 @@ export interface AddressAnchor {
   z: number;
   num: string;
   label?: string;
+}
+
+export interface CrossingData {
+  x: number;
+  z: number;
+  marked?: boolean;
+}
+
+export interface FenceData {
+  p: [number, number][];
+  k: 'fence' | 'wall' | 'hedge';
 }
 
 export interface BuildingData {
@@ -137,4 +148,6 @@ export interface MarkowaData {
   places?: PlaceData[];
   addresses?: AddressAnchor[];
   sidewalks?: { p: [number, number][]; w: number }[];
+  crossings?: CrossingData[];
+  fences?: FenceData[];
 }

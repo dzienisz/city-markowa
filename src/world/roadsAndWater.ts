@@ -61,7 +61,7 @@ function buildAsphaltTexture(dashedCenter: boolean, warmBase: string): THREE.Can
     drawMarkings();
     tex.needsUpdate = true;
   };
-  img.src = '/textures/road_asphalt_diff.jpg';
+  img.src = '/textures/road_asphalt_diff.webp';
 
   return tex;
 }
@@ -174,12 +174,54 @@ function buildRibbonGeometry(
   return merged;
 }
 
+function resamplePolyline(pts: [number, number][], maxStep = 4.0): [number, number][] {
+  if (pts.length < 2) return pts;
+  const out: [number, number][] = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, az] = pts[i - 1];
+    const [bx, bz] = pts[i];
+    const d = Math.hypot(bx - ax, bz - az);
+    const n = Math.max(1, Math.ceil(d / maxStep));
+    for (let s = 1; s <= n; s++) {
+      const t = s / n;
+      out.push([ax + (bx - ax) * t, az + (bz - az) * t]);
+    }
+  }
+  return out;
+}
+
+function closestPointOnSegmentSq(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): { x: number; z: number; distSq: number } {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-6) {
+    return { x: ax, z: az, distSq: (px - ax) ** 2 + (pz - az) ** 2 };
+  }
+  let t = ((px - ax) * dx + (pz - az) * dz) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const cx = ax + t * dx;
+  const cz = az + t * dz;
+  return { x: cx, z: cz, distSq: (px - cx) ** 2 + (pz - cz) ** 2 };
+}
+
 function offsetPolyline(
-  pts: [number, number][],
+  rawPts: [number, number][],
   offsetMeters: number,
   terrain: TerrainSystem,
-  maxRadiusFromCenter: number
+  maxRadiusFromCenter: number,
+  junctionCutouts: [number, number][] = [],
+  cutoutRadius = 6.2
 ): [number, number][][] {
+  const pts = junctionCutouts.length > 0 ? resamplePolyline(rawPts, 4.0) : rawPts;
+  const cutR2 = cutoutRadius * cutoutRadius;
   const chunks: [number, number][][] = [];
   let curr: [number, number][] = [];
 
@@ -195,7 +237,19 @@ function offsetPolyline(
     const ox = px + nx * offsetMeters;
     const oz = pz + nz * offsetMeters;
 
+    let nearJunction = false;
+    if (junctionCutouts.length > 0) {
+      for (let j = 0; j < junctionCutouts.length; j++) {
+        const [jx, jz] = junctionCutouts[j];
+        if ((ox - jx) ** 2 + (oz - jz) ** 2 < cutR2) {
+          nearJunction = true;
+          break;
+        }
+      }
+    }
+
     if (
+      !nearJunction &&
       Math.hypot(ox, oz) <= maxRadiusFromCenter &&
       terrain.isInsideMarkowa(ox, oz)
     ) {
@@ -209,6 +263,129 @@ function offsetPolyline(
   }
   if (curr.length >= 2) chunks.push(curr);
   return chunks;
+}
+
+function buildExtrudedSidewalkParts(
+  polylines: { p: [number, number][]; w: number }[],
+  terrain: TerrainSystem,
+  withCurbs: boolean
+): {
+  pavers: THREE.BufferGeometry | null;
+  curbs: THREE.BufferGeometry | null;
+} {
+  const paverGeoms: THREE.BufferGeometry[] = [];
+  const curbGeoms: THREE.BufferGeometry[] = [];
+
+  for (const line of polylines) {
+    if (line.p.length < 2) continue;
+
+    const pts: [number, number][] = [line.p[0]];
+    for (let i = 1; i < line.p.length; i++) {
+      const [ax, az] = line.p[i - 1];
+      const [bx, bz] = line.p[i];
+      const d = Math.hypot(bx - ax, bz - az);
+      const n = Math.max(1, Math.ceil(d / 6));
+      for (let s = 1; s <= n; s++) {
+        const t = s / n;
+        pts.push([ax + (bx - ax) * t, az + (bz - az) * t]);
+      }
+    }
+
+    const halfW = line.w * 0.5;
+    const pPos: number[] = [];
+    const pUv: number[] = [];
+    const pIdx: number[] = [];
+
+    const cPos: number[] = [];
+    const cUv: number[] = [];
+    const cIdx: number[] = [];
+
+    let distAcc = 0;
+    const topY = 0.29;
+    const curbTopY = 0.31;
+    const baseDropY = 0.04;
+
+    for (let i = 0; i < pts.length; i++) {
+      const [px, pz] = pts[i];
+      if (i > 0) distAcc += Math.hypot(px - pts[i - 1][0], pz - pts[i - 1][1]);
+      const prev = pts[Math.max(0, i - 1)];
+      const next = pts[Math.min(pts.length - 1, i + 1)];
+      const dx = next[0] - prev[0];
+      const dz = next[1] - prev[1];
+      const len = Math.hypot(dx, dz) || 1;
+      const nx = -dz / len;
+      const nz = dx / len;
+      const gy = terrain.getHeightAt(px, pz);
+      const vUv = distAcc / 2.6;
+
+      // Top paver deck + outer drop skirt
+      pPos.push(
+        px - nx * halfW, gy + topY, pz - nz * halfW,
+        px + nx * halfW, gy + topY, pz + nz * halfW,
+        px + nx * (halfW + 0.06), gy + baseDropY, pz + nz * (halfW + 0.06),
+        px - nx * (halfW + 0.06), gy + baseDropY, pz - nz * (halfW + 0.06)
+      );
+      pUv.push(0, vUv, 1, vUv, 1.05, vUv, -0.05, vUv);
+
+      if (i < pts.length - 1) {
+        const b = i * 4;
+        const nb = (i + 1) * 4;
+        // Top surface
+        pIdx.push(b, b + 1, nb, b + 1, nb + 1, nb);
+        // Right side skirt
+        pIdx.push(b + 1, b + 2, nb + 1, b + 2, nb + 2, nb + 1);
+        // Left side skirt
+        pIdx.push(b + 3, b, nb + 3, b, nb, nb + 3);
+      }
+
+      if (withCurbs) {
+        // Raised concrete curb along inner edge (-halfW) and outer edging (+halfW)
+        const cIn0 = -halfW - 0.16;
+        const cIn1 = -halfW;
+        cPos.push(
+          px + nx * cIn0, gy + baseDropY, pz + nz * cIn0,
+          px + nx * cIn0, gy + curbTopY, pz + nz * cIn0,
+          px + nx * cIn1, gy + curbTopY, pz + nz * cIn1,
+          px + nx * halfW, gy + curbTopY, pz + nz * halfW,
+          px + nx * (halfW + 0.1), gy + curbTopY, pz + nz * (halfW + 0.1),
+          px + nx * (halfW + 0.12), gy + baseDropY, pz + nz * (halfW + 0.12)
+        );
+        cUv.push(0, vUv, 0.3, vUv, 0.6, vUv, 0, vUv, 0.3, vUv, 0.5, vUv);
+        if (i < pts.length - 1) {
+          const b = i * 6;
+          const nb = (i + 1) * 6;
+          // Inner curb vertical face & top
+          cIdx.push(b, b + 1, nb, b + 1, nb + 1, nb);
+          cIdx.push(b + 1, b + 2, nb + 1, b + 2, nb + 2, nb + 1);
+          // Outer edging top & vertical face
+          cIdx.push(b + 3, b + 4, nb + 3, b + 4, nb + 4, nb + 3);
+          cIdx.push(b + 4, b + 5, nb + 4, b + 5, nb + 5, nb + 4);
+        }
+      }
+    }
+
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(pPos, 3));
+    pg.setAttribute('uv', new THREE.Float32BufferAttribute(pUv, 2));
+    pg.setIndex(pIdx);
+    pg.computeVertexNormals();
+    paverGeoms.push(pg);
+
+    if (withCurbs && cPos.length > 0) {
+      const cg = new THREE.BufferGeometry();
+      cg.setAttribute('position', new THREE.Float32BufferAttribute(cPos, 3));
+      cg.setAttribute('uv', new THREE.Float32BufferAttribute(cUv, 2));
+      cg.setIndex(cIdx);
+      cg.computeVertexNormals();
+      curbGeoms.push(cg);
+    }
+  }
+
+  const pavers = paverGeoms.length > 0 ? mergeGeometries(paverGeoms, false) : null;
+  paverGeoms.forEach((g) => g.dispose());
+  const curbs = curbGeoms.length > 0 ? mergeGeometries(curbGeoms, false) : null;
+  curbGeoms.forEach((g) => g.dispose());
+  return { pavers, curbs };
 }
 
 function segmentIntersect2D(
@@ -253,6 +430,7 @@ export class RoadsAndWaterSystem {
     this.buildWaterways(data, terrain);
     this.buildBridges(data, terrain);
     this.buildStreetlamps(data, terrain);
+    this.buildUtilityPoles(data, terrain);
   }
 
   private buildRoads(data: MarkowaData, terrain: TerrainSystem): void {
@@ -307,111 +485,141 @@ export class RoadsAndWaterSystem {
   }
 
   private buildSidewalks(data: MarkowaData, terrain: TerrainSystem): void {
-    const paverLines: { p: [number, number][]; w: number }[] = [];
-    const curbLines: { p: [number, number][]; w: number }[] = [];
+    const roadSidewalks: { p: [number, number][]; w: number }[] = [];
+    const independentPaths: { p: [number, number][]; w: number }[] = [];
 
-    // 1. Official GUGiK BDOT10k pedestrian paths (OT_SKRP_L)
+    // 1. Official GUGiK BDOT10k + OSM pedestrian paths
     if (data.sidewalks) {
       for (const sw of data.sidewalks) {
         if (sw.p.length >= 2) {
-          paverLines.push({ p: sw.p, w: sw.w || 2.0 });
+          independentPaths.push({ p: sw.p, w: sw.w || 2.0 });
         }
       }
     }
 
-    // 2. Raised cobblestone sidewalks & concrete curbs along central DW 881
-    for (const r of data.roads) {
-      if (r.k !== 'main' || r.p.length < 2) continue;
-      const halfRoad = r.w * 0.5;
-      // Right-hand sidewalk up to 1550m from center; both sides in dense Centrum (< 850m)
-      const rightSidewalks = offsetPolyline(r.p, halfRoad + 1.05, terrain, 1550);
-      for (const ch of rightSidewalks) {
-        paverLines.push({ p: ch, w: 1.85 });
+    // 2. Collect local/service road junctions & crossings within 14 m of DW 881
+    //    so sidewalks & curbs break cleanly at driveways and side streets.
+    const mainRoads = data.roads.filter((r) => r.k === 'main' && r.p.length >= 2);
+    const sideRoads = data.roads.filter(
+      (r) => (r.k === 'local' || r.k === 'service') && r.p.length >= 2
+    );
+    const junctionPts: [number, number][] = [];
+    const pushJunction = (jx: number, jz: number) => {
+      for (const [ex, ez] of junctionPts) {
+        if ((ex - jx) ** 2 + (ez - jz) ** 2 < 25) return;
       }
-      const rightCurbs = offsetPolyline(r.p, halfRoad + 0.09, terrain, 1550);
-      for (const ch of rightCurbs) {
-        curbLines.push({ p: ch, w: 0.18 });
-      }
+      junctionPts.push([jx, jz]);
+    };
 
-      const leftSidewalks = offsetPolyline(r.p, -(halfRoad + 1.05), terrain, 850);
-      for (const ch of leftSidewalks) {
-        paverLines.push({ p: ch, w: 1.75 });
+    const nearThreshSq = 14 * 14;
+    for (const sr of sideRoads) {
+      const endpoints: [number, number][] = [sr.p[0], sr.p[sr.p.length - 1]];
+      for (const [epx, epz] of endpoints) {
+        if (Math.hypot(epx, epz) > 1800) continue;
+        for (const mr of mainRoads) {
+          for (let i = 1; i < mr.p.length; i++) {
+            const [ax, az] = mr.p[i - 1];
+            const [bx, bz] = mr.p[i];
+            const c = closestPointOnSegmentSq(epx, epz, ax, az, bx, bz);
+            if (c.distSq <= nearThreshSq) {
+              pushJunction(epx, epz);
+              break;
+            }
+          }
+        }
       }
-      const leftCurbs = offsetPolyline(r.p, -(halfRoad + 0.09), terrain, 850);
-      for (const ch of leftCurbs) {
-        curbLines.push({ p: ch, w: 0.18 });
+      for (let j = 1; j < sr.p.length; j++) {
+        const [cx, cz] = sr.p[j - 1];
+        const [dx, dz] = sr.p[j];
+        if (Math.hypot(cx, cz) > 1800 && Math.hypot(dx, dz) > 1800) continue;
+        for (const mr of mainRoads) {
+          for (let i = 1; i < mr.p.length; i++) {
+            const [ax, az] = mr.p[i - 1];
+            const [bx, bz] = mr.p[i];
+            const hit = segmentIntersect2D(ax, az, bx, bz, cx, cz, dx, dz);
+            if (hit) pushJunction(hit[0], hit[1]);
+          }
+        }
       }
     }
 
-    if (paverLines.length > 0) {
-      const paverGeom = buildRibbonGeometry(paverLines, terrain, 0.24, 6, 2.8, 1);
-      if (paverGeom) {
+    // 3. Prominent 3D raised cobblestone sidewalks with vertical concrete curbs along DW 881
+    for (const r of mainRoads) {
+      const halfRoad = r.w * 0.5;
+      // Right-hand sidewalk + curb up to 1750m; both sides through dense Centrum (< 950m)
+      const rightSidewalks = offsetPolyline(r.p, halfRoad + 1.18, terrain, 1750, junctionPts, 6.2);
+      for (const ch of rightSidewalks) {
+        roadSidewalks.push({ p: ch, w: 2.0 });
+      }
+      const leftSidewalks = offsetPolyline(r.p, -(halfRoad + 1.18), terrain, 950, junctionPts, 6.2);
+      for (const ch of leftSidewalks) {
+        // Flip vertex order so inner curb always faces the road edge
+        roadSidewalks.push({ p: [...ch].reverse(), w: 1.9 });
+      }
+    }
+
+    const mainBuilt = buildExtrudedSidewalkParts(roadSidewalks, terrain, true);
+    const indepBuilt = buildExtrudedSidewalkParts(independentPaths, terrain, false);
+
+    const paverGeoms = [mainBuilt.pavers, indepBuilt.pavers].filter(
+      (g): g is THREE.BufferGeometry => g !== null
+    );
+    if (paverGeoms.length > 0) {
+      const mergedPavers = mergeGeometries(paverGeoms, false);
+      paverGeoms.forEach((g) => g.dispose());
+      if (mergedPavers) {
         const paverPbr = loadSidewalkPBR();
         const paverMat = new THREE.MeshStandardMaterial({
           map: paverPbr.map,
+          color: new THREE.Color(0xe6e1d8),
           normalMap: paverPbr.normalMap || null,
-          normalScale: new THREE.Vector2(0.85, 0.85),
+          normalScale: new THREE.Vector2(1.15, 1.15),
           roughnessMap: paverPbr.roughnessMap || null,
-          roughness: 0.86,
+          roughness: 0.84,
           metalness: 0.04,
           polygonOffset: true,
           polygonOffsetFactor: -5,
           polygonOffsetUnits: -5,
         });
         this.roadMaterials.push(paverMat);
-        this.roadBaseRoughness.push(0.86);
-        const paverMesh = new THREE.Mesh(paverGeom, paverMat);
+        this.roadBaseRoughness.push(0.84);
+        const paverMesh = new THREE.Mesh(mergedPavers, paverMat);
         paverMesh.receiveShadow = true;
+        paverMesh.castShadow = true;
         this.group.add(paverMesh);
       }
     }
 
-    if (curbLines.length > 0) {
-      const curbGeom = buildRibbonGeometry(curbLines, terrain, 0.29, 6, 4, 1);
-      if (curbGeom) {
-        const curbMat = new THREE.MeshStandardMaterial({
-          color: 0xb7bcc2,
-          roughness: 0.9,
-          metalness: 0.02,
-          polygonOffset: true,
-          polygonOffsetFactor: -6,
-          polygonOffsetUnits: -6,
-        });
-        const curbMesh = new THREE.Mesh(curbGeom, curbMat);
-        curbMesh.receiveShadow = true;
-        this.group.add(curbMesh);
-      }
+    if (mainBuilt.curbs) {
+      const curbMat = new THREE.MeshStandardMaterial({
+        color: 0xd0d5dc,
+        roughness: 0.86,
+        metalness: 0.03,
+        polygonOffset: true,
+        polygonOffsetFactor: -6,
+        polygonOffsetUnits: -6,
+      });
+      const curbMesh = new THREE.Mesh(mainBuilt.curbs, curbMat);
+      curbMesh.receiveShadow = true;
+      curbMesh.castShadow = true;
+      this.group.add(curbMesh);
     }
   }
 
   private buildCrosswalks(data: MarkowaData, terrain: TerrainSystem): void {
-    const hubs: { x: number; z: number; label: string }[] = [];
-    const wantedLandmarks = ['kosciol-sw-doroty', 'muzeum-ulmow', 'skansen-markowa'];
-    for (const lm of data.landmarks) {
-      if (wantedLandmarks.includes(lm.id)) {
-        hubs.push({ x: lm.x, z: lm.z, label: lm.name });
-      }
-    }
-    for (const pl of data.places || []) {
-      if (
-        pl.category === 'school' ||
-        pl.id === 'biedronka-markowa' ||
-        pl.id === 'delikatesy-centrum'
-      ) {
-        hubs.push({ x: pl.x, z: pl.z, label: pl.name });
-      }
-    }
+    // Place zebra crosswalks ONLY where real OpenStreetMap highway=crossing nodes exist
+    const realCrossings = data.crossings || [];
+    const targetRoads = data.roads.filter(
+      (r) => (r.k === 'main' || r.k === 'local') && r.p.length >= 2
+    );
+    if (realCrossings.length === 0 || targetRoads.length === 0) return;
 
-    const mainRoads = data.roads.filter((r) => r.k === 'main' && r.p.length >= 2);
-    if (mainRoads.length === 0 || hubs.length === 0) return;
-
-    // Build zebra stripe canvas texture (P-10)
     const cw = document.createElement('canvas');
     cw.width = 256;
     cw.height = 128;
     const ctx = cw.getContext('2d')!;
     ctx.clearRect(0, 0, 256, 128);
-    ctx.fillStyle = 'rgba(246, 246, 242, 0.92)';
+    ctx.fillStyle = 'rgba(248, 248, 244, 0.94)';
     const stripes = 6;
     const stride = 256 / stripes;
     for (let i = 0; i < stripes; i++) {
@@ -422,20 +630,20 @@ export class RoadsAndWaterSystem {
     const cwMat = new THREE.MeshStandardMaterial({
       map: cwTex,
       transparent: true,
-      roughness: 0.72,
+      roughness: 0.7,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -7,
       polygonOffsetUnits: -7,
     });
 
-    for (const hub of hubs) {
-      let bestDistSq = 130 * 130;
+    for (const cr of realCrossings) {
+      let bestDistSq = 18 * 18;
       let bestPt: [number, number] | null = null;
       let bestAngle = 0;
       let bestWidth = 7.4;
 
-      for (const r of mainRoads) {
+      for (const r of targetRoads) {
         for (let i = 1; i < r.p.length; i++) {
           const [ax, az] = r.p[i - 1];
           const [bx, bz] = r.p[i];
@@ -443,12 +651,12 @@ export class RoadsAndWaterSystem {
           const dz = bz - az;
           const lenSq = dx * dx + dz * dz;
           if (lenSq < 1) continue;
-          let t = ((hub.x - ax) * dx + (hub.z - az) * dz) / lenSq;
+          let t = ((cr.x - ax) * dx + (cr.z - az) * dz) / lenSq;
           if (t < 0) t = 0;
           else if (t > 1) t = 1;
           const px = ax + t * dx;
           const pz = az + t * dz;
-          const dSq = (hub.x - px) ** 2 + (hub.z - pz) ** 2;
+          const dSq = (cr.x - px) ** 2 + (cr.z - pz) ** 2;
           if (dSq < bestDistSq) {
             bestDistSq = dSq;
             bestPt = [px, pz];
@@ -460,13 +668,13 @@ export class RoadsAndWaterSystem {
 
       if (!bestPt) continue;
       const tooClose = this.crosswalks.some(
-        (c) => Math.hypot(c.x - bestPt![0], c.z - bestPt![1]) < 48
+        (c) => Math.hypot(c.x - bestPt![0], c.z - bestPt![1]) < 14
       );
       if (tooClose) continue;
 
       const [cx, cz] = bestPt;
-      const cy = terrain.getHeightAt(cx, cz) + 0.2;
-      const cwGeom = new THREE.PlaneGeometry(bestWidth - 0.6, 3.6);
+      const cy = terrain.getHeightAt(cx, cz) + 0.21;
+      const cwGeom = new THREE.PlaneGeometry(bestWidth - 0.5, 3.5);
       cwGeom.rotateX(-Math.PI / 2);
       const cwMesh = new THREE.Mesh(cwGeom, cwMat);
       cwMesh.position.set(cx, cy, cz);
@@ -479,7 +687,7 @@ export class RoadsAndWaterSystem {
         z: cz,
         angle: bestAngle,
         roadWidth: bestWidth,
-        label: hub.label,
+        label: 'Przejście dla pieszych (OSM)',
       });
     }
   }
@@ -700,6 +908,171 @@ export class RoadsAndWaterSystem {
       pl.position.set(cs.x, cs.y + 5.1, cs.z);
       this.lampLights.push(pl);
       this.group.add(pl);
+    }
+  }
+
+  private buildUtilityPoles(data: MarkowaData, terrain: TerrainSystem): void {
+    interface PoleNode {
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      roadIdx: number;
+    }
+    const poles: PoleNode[] = [];
+    const mainRoads = data.roads.filter((r) => r.k === 'main' && r.p.length >= 2);
+    const poleSpacing = 58;
+    const poleHeight = 8.4;
+
+    mainRoads.forEach((r, roadIdx) => {
+      const sideOffset = -(r.w * 0.5 + 3.2);
+      let distAcc = 24; // offset from streetlamps
+      for (let i = 1; i < r.p.length; i++) {
+        const [ax, az] = r.p[i - 1];
+        const [bx, bz] = r.p[i];
+        const segLen = Math.hypot(bx - ax, bz - az);
+        if (segLen < 1) continue;
+        const dirX = (bx - ax) / segLen;
+        const dirZ = (bz - az) / segLen;
+        const nx = -dirZ;
+        const nz = dirX;
+        const yaw = Math.atan2(dirX, dirZ);
+
+        let d = 0;
+        while (d < segLen) {
+          if (distAcc >= poleSpacing) {
+            distAcc = 0;
+            const px = ax + dirX * d + nx * sideOffset;
+            const pz = az + dirZ * d + nz * sideOffset;
+            if (Math.hypot(px, pz) < 1650 && terrain.isInsideMarkowa(px, pz)) {
+              const tooClose = poles.some(
+                (p) => Math.hypot(p.x - px, p.z - pz) < 26
+              );
+              if (!tooClose) {
+                poles.push({
+                  x: px,
+                  y: terrain.getHeightAt(px, pz),
+                  z: pz,
+                  yaw,
+                  roadIdx,
+                });
+              }
+            }
+          }
+          const step = Math.min(8, segLen - d);
+          d += step;
+          distAcc += step;
+        }
+      }
+    });
+
+    if (poles.length === 0) return;
+
+    const concreteParts: THREE.BufferGeometry[] = [];
+    const shaft = new THREE.CylinderGeometry(0.11, 0.17, poleHeight, 7);
+    shaft.translate(0, poleHeight * 0.5, 0);
+    concreteParts.push(shaft);
+    const crossarm = new THREE.BoxGeometry(1.9, 0.14, 0.14);
+    crossarm.translate(0, poleHeight - 0.55, 0);
+    concreteParts.push(crossarm);
+    const braceL = new THREE.BoxGeometry(0.08, 0.65, 0.08);
+    braceL.rotateZ(0.68);
+    braceL.translate(-0.34, poleHeight - 0.85, 0);
+    concreteParts.push(braceL);
+    const braceR = new THREE.BoxGeometry(0.08, 0.65, 0.08);
+    braceR.rotateZ(-0.68);
+    braceR.translate(0.34, poleHeight - 0.85, 0);
+    concreteParts.push(braceR);
+
+    const poleGeom = mergeGeometries(concreteParts, false)!;
+    concreteParts.forEach((g) => g.dispose());
+
+    const insParts: THREE.BufferGeometry[] = [];
+    const wireOffsets = [-0.78, 0, 0.78];
+    for (const wx of wireOffsets) {
+      const ins = new THREE.CylinderGeometry(0.06, 0.08, 0.22, 6);
+      ins.translate(wx, poleHeight - 0.37, 0);
+      insParts.push(ins);
+    }
+    const insGeom = mergeGeometries(insParts, false)!;
+    insParts.forEach((g) => g.dispose());
+
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0xaab0b5,
+      roughness: 0.9,
+      metalness: 0.05,
+    });
+    const insMat = new THREE.MeshStandardMaterial({
+      color: 0xdbeafe,
+      roughness: 0.35,
+      metalness: 0.2,
+    });
+
+    const poleInst = new THREE.InstancedMesh(poleGeom, poleMat, poles.length);
+    const insInst = new THREE.InstancedMesh(insGeom, insMat, poles.length);
+    poleInst.castShadow = true;
+    poleInst.receiveShadow = true;
+
+    const dummy = new THREE.Object3D();
+    poles.forEach((p, idx) => {
+      dummy.position.set(p.x, p.y - 0.15, p.z);
+      dummy.rotation.set(0, p.yaw, 0);
+      dummy.updateMatrix();
+      poleInst.setMatrixAt(idx, dummy.matrix);
+      insInst.setMatrixAt(idx, dummy.matrix);
+    });
+    this.group.add(poleInst, insInst);
+
+    // Connect adjacent poles along the same road polyline with sagging overhead lines
+    const lineVerts: number[] = [];
+    const segments = 6;
+    for (let i = 1; i < poles.length; i++) {
+      const a = poles[i - 1];
+      const b = poles[i];
+      if (a.roadIdx !== b.roadIdx) continue;
+      const dist = Math.hypot(b.x - a.x, b.z - a.z);
+      if (dist > 85 || dist < 8) continue;
+
+      const cosA = Math.cos(a.yaw);
+      const sinA = Math.sin(a.yaw);
+      const cosB = Math.cos(b.yaw);
+      const sinB = Math.sin(b.yaw);
+      const sag = Math.min(0.85, dist * 0.011);
+
+      for (const wx of wireOffsets) {
+        const ax = a.x + wx * cosA;
+        const az = a.z - wx * sinA;
+        const ay = a.y + poleHeight - 0.42;
+        const bx = b.x + wx * cosB;
+        const bz = b.z - wx * sinB;
+        const by = b.y + poleHeight - 0.42;
+
+        for (let s = 0; s < segments; s++) {
+          const t0 = s / segments;
+          const t1 = (s + 1) / segments;
+          const sag0 = 4 * t0 * (1 - t0) * sag;
+          const sag1 = 4 * t1 * (1 - t1) * sag;
+          lineVerts.push(
+            THREE.MathUtils.lerp(ax, bx, t0),
+            THREE.MathUtils.lerp(ay, by, t0) - sag0,
+            THREE.MathUtils.lerp(az, bz, t0),
+            THREE.MathUtils.lerp(ax, bx, t1),
+            THREE.MathUtils.lerp(ay, by, t1) - sag1,
+            THREE.MathUtils.lerp(az, bz, t1)
+          );
+        }
+      }
+    }
+
+    if (lineVerts.length > 0) {
+      const wireGeom = new THREE.BufferGeometry();
+      wireGeom.setAttribute('position', new THREE.Float32BufferAttribute(lineVerts, 3));
+      const wireMat = new THREE.LineBasicMaterial({
+        color: 0x262b30,
+        transparent: true,
+        opacity: 0.72,
+      });
+      this.group.add(new THREE.LineSegments(wireGeom, wireMat));
     }
   }
 
