@@ -414,14 +414,86 @@ function segmentIntersect2D(
   return null;
 }
 
+interface SurfaceSeg {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  halfW: number;
+  lift: number;
+}
+
+interface BridgeDeck {
+  x: number;
+  z: number;
+  radius: number;
+  lift: number;
+}
+
 export class RoadsAndWaterSystem {
   public readonly group = new THREE.Group();
   public readonly crosswalks: CrosswalkAnchor[] = [];
   private readonly waterMaterials: THREE.MeshStandardMaterial[] = [];
   private readonly roadMaterials: THREE.MeshStandardMaterial[] = [];
   private readonly roadBaseRoughness: number[] = [];
+  private readonly surfaceCell = 28;
+  private readonly surfaceGrid = new Map<string, SurfaceSeg[]>();
+  private readonly bridgesList: BridgeDeck[] = [];
   private lampMat: THREE.MeshStandardMaterial | null = null;
   private lampLights: THREE.PointLight[] = [];
+
+  private addSurfacePolyline(pts: [number, number][], halfW: number, lift: number): void {
+    for (let i = 1; i < pts.length; i++) {
+      const [ax, az] = pts[i - 1];
+      const [bx, bz] = pts[i];
+      const seg: SurfaceSeg = { ax, az, bx, bz, halfW, lift };
+      const pad = halfW + 1.0;
+      const x0 = Math.floor((Math.min(ax, bx) - pad) / this.surfaceCell);
+      const x1 = Math.floor((Math.max(ax, bx) + pad) / this.surfaceCell);
+      const z0 = Math.floor((Math.min(az, bz) - pad) / this.surfaceCell);
+      const z1 = Math.floor((Math.max(az, bz) + pad) / this.surfaceCell);
+      for (let gx = x0; gx <= x1; gx++) {
+        for (let gz = z0; gz <= z1; gz++) {
+          const key = `${gx},${gz}`;
+          let arr = this.surfaceGrid.get(key);
+          if (!arr) {
+            arr = [];
+            this.surfaceGrid.set(key, arr);
+          }
+          arr.push(seg);
+        }
+      }
+    }
+  }
+
+  public getSurfaceLiftAt(x: number, z: number): number {
+    let best = 0;
+    for (let i = 0; i < this.bridgesList.length; i++) {
+      const br = this.bridgesList[i];
+      const dx = x - br.x;
+      const dz = z - br.z;
+      if (dx * dx + dz * dz <= br.radius * br.radius && br.lift > best) {
+        best = br.lift;
+      }
+    }
+    const gx = Math.floor(x / this.surfaceCell);
+    const gz = Math.floor(z / this.surfaceCell);
+    for (let ix = gx - 1; ix <= gx + 1; ix++) {
+      for (let iz = gz - 1; iz <= gz + 1; iz++) {
+        const list = this.surfaceGrid.get(`${ix},${iz}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i];
+          if (s.lift <= best) continue;
+          const res = closestPointOnSegmentSq(x, z, s.ax, s.az, s.bx, s.bz);
+          if (res.distSq <= s.halfW * s.halfW) {
+            best = s.lift;
+          }
+        }
+      }
+    }
+    return best;
+  }
 
   constructor(data: MarkowaData, terrain: TerrainSystem) {
     this.buildRoads(data, terrain);
@@ -462,6 +534,10 @@ export class RoadsAndWaterSystem {
     ];
 
     for (const s of specs) {
+      const lift = s.yOffset + 0.01;
+      for (const r of groups[s.kind]) {
+        this.addSurfacePolyline(r.p, r.w * 0.5, lift);
+      }
       const geom = buildRibbonGeometry(groups[s.kind], terrain, s.yOffset, 8, 10, 1);
       if (!geom) continue;
       const tex = buildAsphaltTexture(s.dashed, s.color);
@@ -556,6 +632,13 @@ export class RoadsAndWaterSystem {
         // Flip vertex order so inner curb always faces the road edge
         roadSidewalks.push({ p: [...ch].reverse(), w: 1.9 });
       }
+    }
+
+    for (const sw of roadSidewalks) {
+      this.addSurfacePolyline(sw.p, sw.w * 0.5 + 0.16, 0.3);
+    }
+    for (const sw of independentPaths) {
+      this.addSurfacePolyline(sw.p, sw.w * 0.5 + 0.1, 0.3);
     }
 
     const mainBuilt = buildExtrudedSidewalkParts(roadSidewalks, terrain, true);
@@ -796,6 +879,7 @@ export class RoadsAndWaterSystem {
     });
 
     for (const br of crossings) {
+      this.bridgesList.push({ x: br.x, z: br.z, radius: Math.max(5.5, br.width * 0.65), lift: 0.61 });
       const y = terrain.getHeightAt(br.x, br.z);
       const bg = new THREE.Group();
       bg.position.set(br.x, y, br.z);

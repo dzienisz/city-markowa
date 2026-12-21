@@ -110,27 +110,28 @@ export class LivingWorldSystem {
 
       const root = new THREE.Group();
       const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.15, 0.54, 10), coatMat);
-      torso.position.y = 1.15;
+      torso.position.y = 1.04;
       torso.castShadow = true;
       const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), skinMat);
-      head.position.y = 1.56;
+      head.position.y = 1.45;
       const hair = new THREE.Mesh(
         new THREE.SphereGeometry(0.125, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
         hairMat
       );
-      hair.position.y = 1.58;
+      hair.position.y = 1.47;
 
+      // CapsuleGeometry(0.065, 0.55) has total height 0.68 -> half-height 0.34; y=0.36 puts feet cleanly at local y=0.02
       const leftLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.55, 4, 8), pantsMat);
-      leftLeg.position.set(-0.1, 0.48, 0);
+      leftLeg.position.set(-0.1, 0.36, 0);
       leftLeg.castShadow = true;
       const rightLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.55, 4, 8), pantsMat);
-      rightLeg.position.set(0.1, 0.48, 0);
+      rightLeg.position.set(0.1, 0.36, 0);
       rightLeg.castShadow = true;
 
       const leftArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.38, 4, 8), coatMat);
-      leftArm.position.set(-0.24, 1.12, 0);
+      leftArm.position.set(-0.24, 1.02, 0);
       const rightArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.38, 4, 8), coatMat);
-      rightArm.position.set(0.24, 1.12, 0);
+      rightArm.position.set(0.24, 1.02, 0);
 
       root.add(torso, head, hair, leftLeg, rightLeg, leftArm, rightArm);
       this.group.add(root);
@@ -266,11 +267,12 @@ export class LivingWorldSystem {
       });
 
       const root = new THREE.Group();
+      // Torus outer radius = 0.32 + 0.045 = 0.365 -> y=0.365 seats tires flush at local y=0.00
       const rearWheel = new THREE.Mesh(wheelGeom, tireMat);
-      rearWheel.position.set(0, 0.34, -0.52);
+      rearWheel.position.set(0, 0.365, -0.52);
       rearWheel.castShadow = true;
       const frontWheel = new THREE.Mesh(wheelGeom, tireMat);
-      frontWheel.position.set(0, 0.34, 0.52);
+      frontWheel.position.set(0, 0.365, 0.52);
       frontWheel.castShadow = true;
 
       const bar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, 1.0), frameMat);
@@ -451,7 +453,7 @@ export class LivingWorldSystem {
       const pz = z + nz * v.sideOffset;
       v.x = px;
       v.z = pz;
-      const py = this.terrain.getHeightAt(px, pz);
+      const py = this.terrain.getWalkableHeightAt(px, pz) + 0.02;
       v.root.position.set(px, py, pz);
       v.root.rotation.y = Math.atan2(dx, dz);
 
@@ -479,10 +481,11 @@ export class LivingWorldSystem {
       const isBraking = yieldNow || c.currentSpeed < c.cruiseSpeed * 0.85;
       c.brakeMat.emissiveIntensity = isBraking ? 3.2 : 0.4 + this.nightGlow * 2.2;
 
-      const frontY = this.terrain.getHeightAt(px + dx * 1.6, pz + dz * 1.6);
-      const rearY = this.terrain.getHeightAt(px - dx * 1.6, pz - dz * 1.6);
+      const centerY = this.terrain.getWalkableHeightAt(px, pz);
+      const frontY = this.terrain.getWalkableHeightAt(px + dx * 1.6, pz + dz * 1.6);
+      const rearY = this.terrain.getWalkableHeightAt(px - dx * 1.6, pz - dz * 1.6);
       const pitch = -Math.atan2(frontY - rearY, 3.2);
-      const py = this.terrain.getHeightAt(px, pz) + 0.16;
+      const py = Math.max(centerY, (frontY + rearY) * 0.5) + 0.03;
 
       c.root.position.set(px, py, pz);
       c.root.rotation.order = 'YXZ';
@@ -501,10 +504,11 @@ export class LivingWorldSystem {
       const nz = dx;
       const px = x + nx * cy.sideOffset;
       const pz = z + nz * cy.sideOffset;
-      const frontY = this.terrain.getHeightAt(px + dx * 0.6, pz + dz * 0.6);
-      const rearY = this.terrain.getHeightAt(px - dx * 0.6, pz - dz * 0.6);
+      const centerY = this.terrain.getWalkableHeightAt(px, pz);
+      const frontY = this.terrain.getWalkableHeightAt(px + dx * 0.6, pz + dz * 0.6);
+      const rearY = this.terrain.getWalkableHeightAt(px - dx * 0.6, pz - dz * 0.6);
       const pitch = -Math.atan2(frontY - rearY, 1.2);
-      cy.root.position.set(px, this.terrain.getHeightAt(px, pz) + 0.12, pz);
+      cy.root.position.set(px, Math.max(centerY, (frontY + rearY) * 0.5) + 0.02, pz);
       cy.root.rotation.order = 'YXZ';
       cy.root.rotation.set(pitch, Math.atan2(dx, dz), 0);
 

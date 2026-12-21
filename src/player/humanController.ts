@@ -152,7 +152,7 @@ export class HumanController {
       const radius = mode === 'car' ? 1.65 : mode === 'bike' ? 0.72 : 0.55;
       const clamped = this.terrain.clampToMarkowa(this.position.x, this.position.z, 6.0);
       const resolved = this.collision.resolveCircle(clamped.x, clamped.z, radius);
-      const ground = this.terrain.getHeightAt(resolved.x, resolved.z);
+      const ground = this.terrain.getWalkableHeightAt(resolved.x, resolved.z) + 0.02;
       this.position.set(resolved.x, ground, resolved.z);
       this.velocityY = 0;
       this.isGrounded = true;
@@ -258,7 +258,7 @@ export class HumanController {
     const radius = this.travelMode === 'car' ? 1.65 : 0.6;
     const clamped = this.terrain.clampToMarkowa(x, z, 6.0);
     const resolved = this.collision.resolveCircle(clamped.x, clamped.z, radius);
-    const y = this.terrain.getHeightAt(resolved.x, resolved.z);
+    const y = this.terrain.getWalkableHeightAt(resolved.x, resolved.z) + 0.02;
     this.position.set(resolved.x, y, resolved.z);
     this.droneAlt = y + 32;
     this.yaw = facingYaw;
@@ -520,7 +520,7 @@ export class HumanController {
       this.isGrounded = false;
     }
 
-    const groundY = this.terrain.getHeightAt(this.position.x, this.position.z);
+    const groundY = this.terrain.getWalkableHeightAt(this.position.x, this.position.z) + 0.02;
     if (!this.isGrounded || this.position.y > groundY + 0.02) {
       this.velocityY -= 20.0 * dt;
       this.position.y += this.velocityY * dt;
@@ -584,17 +584,17 @@ export class HumanController {
       this.position.z = clamped.z;
     }
 
-    const groundY = this.terrain.getHeightAt(this.position.x, this.position.z);
-    const frontGroundY = this.terrain.getHeightAt(
+    const groundY = this.terrain.getWalkableHeightAt(this.position.x, this.position.z);
+    const frontGroundY = this.terrain.getWalkableHeightAt(
       this.position.x + fwdX * 0.56,
       this.position.z + fwdZ * 0.56
     );
-    const rearGroundY = this.terrain.getHeightAt(
+    const rearGroundY = this.terrain.getWalkableHeightAt(
       this.position.x - fwdX * 0.56,
       this.position.z - fwdZ * 0.56
     );
     const slopePitch = Math.atan2(frontGroundY - rearGroundY, 1.12);
-    this.position.y = groundY;
+    this.position.y = Math.max(groundY, (frontGroundY + rearGroundY) * 0.5) + 0.02;
 
     // Spin wheels, crankset & counter-rotate pedals so they stay level
     const wheelRot = (this.bikeSpeed * dt) / 0.35;
@@ -798,20 +798,21 @@ export class HumanController {
       this.position.z = clamped.z;
     }
 
-    // 4-wheel terrain sampling for realistic pitch & roll on Podkarpackie hills
-    const yFL = this.terrain.getHeightAt(
+    // 4-wheel + center surface sampling for realistic pitch & roll on hills, roads, curbs & bridges
+    const centerY = this.terrain.getWalkableHeightAt(this.position.x, this.position.z);
+    const yFL = this.terrain.getWalkableHeightAt(
       this.position.x + fwdX * 1.28 - rightX * 0.82,
       this.position.z + fwdZ * 1.28 - rightZ * 0.82
     );
-    const yFR = this.terrain.getHeightAt(
+    const yFR = this.terrain.getWalkableHeightAt(
       this.position.x + fwdX * 1.28 + rightX * 0.82,
       this.position.z + fwdZ * 1.28 + rightZ * 0.82
     );
-    const yRL = this.terrain.getHeightAt(
+    const yRL = this.terrain.getWalkableHeightAt(
       this.position.x - fwdX * 1.24 - rightX * 0.82,
       this.position.z - fwdZ * 1.24 - rightZ * 0.82
     );
-    const yRR = this.terrain.getHeightAt(
+    const yRR = this.terrain.getWalkableHeightAt(
       this.position.x - fwdX * 1.24 + rightX * 0.82,
       this.position.z - fwdZ * 1.24 + rightZ * 0.82
     );
@@ -821,7 +822,7 @@ export class HumanController {
     const terrainRoll = Math.atan2((yFL + yRL) * 0.5 - (yFR + yRR) * 0.5, 1.64);
     const bodyCornerRoll = -moveRight * 0.045 * Math.min(1, Math.abs(this.carSpeed) / 14);
 
-    this.position.y = avgY;
+    this.position.y = Math.max(avgY, centerY) + 0.02;
     this.car.carGroup.position.copy(this.position);
     this.car.carGroup.rotation.order = 'YXZ';
     this.car.carGroup.rotation.set(terrainPitch, this.charHeading, terrainRoll);

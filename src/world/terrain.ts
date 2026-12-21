@@ -55,6 +55,9 @@ export class TerrainSystem {
   private readonly demCols: number;
   private readonly demRows: number;
   private readonly profile: QualityProfile;
+  private meshHeights: Float32Array | null = null;
+  private meshSegs = 0;
+  private surfaceLiftFn: ((x: number, z: number) => number) | null = null;
   private terrainMat: THREE.MeshStandardMaterial | null = null;
 
   constructor(
@@ -99,14 +102,44 @@ export class TerrainSystem {
     this.buildBoundaryRibbon();
   }
 
+  public setSurfaceLiftProvider(fn: (x: number, z: number) => number): void {
+    this.surfaceLiftFn = fn;
+  }
+
+  public getWalkableHeightAt(x: number, z: number): number {
+    return this.getHeightAt(x, z) + (this.surfaceLiftFn ? this.surfaceLiftFn(x, z) : 0);
+  }
+
   public getHeightAt(x: number, z: number): number {
     const { minX, maxX, minZ, maxZ, values } = this.data.elevation;
+    const u = THREE.MathUtils.clamp((x - minX) / (maxX - minX), 0, 1);
+    const v = THREE.MathUtils.clamp((z - minZ) / (maxZ - minZ), 0, 1);
+
+    // Exact barycentric interpolation matching rendered PlaneGeometry rotated -PI/2
+    // (triangle diagonal from (c+1, r) to (c, r+1), indices [0, 2, 1, 2, 3, 1])
+    if (this.meshHeights && this.meshSegs > 0) {
+      const segs = this.meshSegs;
+      const fx = u * segs;
+      const fz = v * segs;
+      const c0 = Math.min(segs - 1, Math.floor(fx));
+      const r0 = Math.min(segs - 1, Math.floor(fz));
+      const tx = fx - c0;
+      const tz = fz - r0;
+      const stride = segs + 1;
+      const mh = this.meshHeights;
+      const h00 = mh[r0 * stride + c0];
+      const h10 = mh[r0 * stride + c0 + 1];
+      const h01 = mh[(r0 + 1) * stride + c0];
+      const h11 = mh[(r0 + 1) * stride + c0 + 1];
+      if (tx + tz <= 1) {
+        return h00 + (h10 - h00) * tx + (h01 - h00) * tz;
+      }
+      return h11 + (h01 - h11) * (1 - tx) + (h10 - h11) * (1 - tz);
+    }
+
     const cols = this.demHeights ? this.demCols : this.data.elevation.cols;
     const rows = this.demHeights ? this.demRows : this.data.elevation.rows;
     const src = this.demHeights ?? values;
-
-    const u = THREE.MathUtils.clamp((x - minX) / (maxX - minX), 0, 1);
-    const v = THREE.MathUtils.clamp((z - minZ) / (maxZ - minZ), 0, 1);
 
     const fx = u * (cols - 1);
     const fz = v * (rows - 1);
@@ -382,6 +415,13 @@ export class TerrainSystem {
       }
       pos.setY(i, vy);
     }
+
+    // Store exact rendered triangle heights so characters/vehicles never sink between DEM vertices
+    this.meshHeights = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      this.meshHeights[i] = pos.getY(i);
+    }
+    this.meshSegs = segs;
 
     geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geom.computeVertexNormals();

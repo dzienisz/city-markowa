@@ -138,6 +138,7 @@ async function bootstrap(): Promise<void> {
 
   loader.setProgress(65, 'Układanie dróg, mostków nad Markówką i realnych dachów LoD2...');
   const roadsAndWater = new RoadsAndWaterSystem(data, terrain);
+  terrain.setSurfaceLiftProvider((x, z) => roadsAndWater.getSurfaceLiftAt(x, z));
   scene.add(roadsAndWater.group);
 
   const roadSigns = new RoadSignsSystem(data, terrain, roadsAndWater.crosswalks);
