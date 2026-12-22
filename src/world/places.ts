@@ -502,7 +502,7 @@ export class PlacesSystem {
     // Zone 1: School building + paved courtyard terrace
     const schoolFp = sampleFootprint(terrain, p.x + 2, p.z - 1, 18, 10);
     const gymFp = sampleFootprint(terrain, p.x + 16.5, p.z + 2, 6.2, 8.0);
-    const schoolY = Math.max(schoolFp.maxY, gymFp.maxY) + 0.08;
+    const schoolY = Math.max(schoolFp.avgY + 0.24, schoolFp.maxY + 0.06);
     const schoolBottomLocal = Math.min(schoolFp.minY, gymFp.minY) - schoolY - 1.2;
 
     const schoolZone = new THREE.Group();
@@ -663,7 +663,7 @@ export class PlacesSystem {
     this.glowMats.push(floodMat);
     const mastMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.65 });
     for (const mx of [pitchCX - pitchW * 0.5 - 0.8, pitchCX + pitchW * 0.5 + 0.8]) {
-      for (const mz of [pitchCZ - pitchD * 0.5 - 0.6, pitchCZ + pitchD * 0.5 + 0.6]) {
+      for (const mz of [pitchCZ - pitchD * 0.5 - 0.35, pitchCZ + pitchD * 0.5 + 0.35]) {
         const my = terrain.getHeightAt(p.x + mx, p.z + mz);
         const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 10.0, 7), mastMat);
         mast.position.set(mx, my + 4.2, mz);
@@ -707,11 +707,12 @@ export class PlacesSystem {
     this.buildOrlikFence(courtZone, courtCX, 0.02, courtCZ, courtW + 0.6, courtD + 0.6, 2.8);
     g.add(courtZone);
 
-    // Zone 4: Orlik Locker Pavilion (Szatnia Orlika)
-    const pavFp = sampleFootprint(terrain, p.x + 1.5, p.z + 27.5, 3.8, 2.3);
-    const pavY = pavFp.maxY + 0.08;
+    // Zone 4: Orlik Locker Pavilion (Szatnia Orlika) — pushed south clear of SE floodlight mast
+    const pavZ = 29.8;
+    const pavFp = sampleFootprint(terrain, p.x + 1.5, p.z + pavZ, 3.8, 2.3);
+    const pavY = Math.max(pavFp.avgY + 0.22, pavFp.maxY + 0.06);
     const pavZone = new THREE.Group();
-    pavZone.position.set(1.5, pavY, 27.5);
+    pavZone.position.set(1.5, pavY, pavZ);
     const pavPlinth = createPlinthMesh(7.4, 4.4, 0.0, pavFp.minY - pavY - 1.2, plinthMat);
     const pavilion = new THREE.Mesh(
       new THREE.BoxGeometry(7.2, 3.1, 4.2),
@@ -758,7 +759,7 @@ export class PlacesSystem {
     this.group.add(g);
     collision.addRect(p.x, p.z, 13, 6.5);
     collision.addRect(p.x + 16.5, p.z + 2, 6.5, 8);
-    collision.addRect(p.x + 1.5, p.z + 27.5, 3.8, 2.3);
+    collision.addRect(p.x + 1.5, p.z + 29.8, 3.8, 2.3);
   }
 
   private buildBranchSchool(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
@@ -931,7 +932,7 @@ export class PlacesSystem {
 
   private buildBakery(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
     const fp = sampleFootprint(terrain, p.x, p.z, 5.9, 4.4);
-    const floorY = fp.maxY + 0.06;
+    const floorY = fp.avgY + Math.min(0.32, fp.span * 0.35);
     const g = new THREE.Group();
     g.position.set(p.x, floorY, p.z);
 
@@ -1129,7 +1130,7 @@ export class PlacesSystem {
 
   private buildDelikatesyCentrum(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
     const fp = sampleFootprint(terrain, p.x, p.z, 6.7, 5.2);
-    const floorY = fp.maxY + 0.06;
+    const floorY = fp.avgY + Math.min(0.32, fp.span * 0.35);
     const g = new THREE.Group();
     g.position.set(p.x, floorY, p.z);
 
@@ -1240,7 +1241,7 @@ export class PlacesSystem {
 
   private buildLocalShop(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
     const fp = sampleFootprint(terrain, p.x, p.z, 4.8, 3.8);
-    const floorY = fp.maxY + 0.06;
+    const floorY = fp.avgY + Math.min(0.32, fp.span * 0.35);
     const g = new THREE.Group();
     g.position.set(p.x, floorY, p.z);
 
@@ -1353,7 +1354,7 @@ export class PlacesSystem {
 
   private buildPharmacy(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
     const fp = sampleFootprint(terrain, p.x, p.z, 5.0, 4.0);
-    const floorY = fp.maxY + 0.06;
+    const floorY = fp.avgY + Math.min(0.32, fp.span * 0.35);
     const g = new THREE.Group();
     g.position.set(p.x, floorY, p.z);
 
@@ -1431,9 +1432,27 @@ export class PlacesSystem {
 
   private buildBank(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
     const fp = sampleFootprint(terrain, p.x, p.z, 4.7, 3.7);
-    const floorY = fp.maxY + 0.06;
+    const floorY = fp.avgY + Math.min(0.32, fp.span * 0.35);
     const g = new THREE.Group();
     g.position.set(p.x, floorY, p.z);
+
+    const roofPbr = createRoofTilePBR('#334155', 'slate');
+    const roofMat = new THREE.MeshStandardMaterial({
+      map: roofPbr.map,
+      bumpMap: roofPbr.bumpMap || null,
+      bumpScale: 0.12,
+      roughness: 0.65,
+      side: THREE.DoubleSide,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.4 });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      emissive: 0xffe0a3,
+      emissiveIntensity: 0.25,
+      roughness: 0.15,
+      metalness: 0.6,
+    });
+    this.glowMats.push(glassMat);
 
     const plinth = createPlinthMesh(9.2, 7.2, 0.0, fp.minY - floorY - 1.3, this.stonePlinthMat);
     const body = new THREE.Mesh(
@@ -1442,7 +1461,21 @@ export class PlacesSystem {
     );
     body.position.set(0, 2.25, 0);
     body.castShadow = true;
-    g.add(plinth, body);
+    body.receiveShadow = true;
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(9.35, 0.24, 7.35), trimMat);
+    cornice.position.set(0, 4.5, 0);
+    const roof = makeGableRoof(9.8, 7.8, 2.0, roofMat);
+    roof.rotation.y = Math.PI / 2;
+    roof.position.set(0, 4.55, 0);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.5, 0.16), glassMat);
+    door.position.set(0, 1.25, -3.52);
+    g.add(plinth, body, cornice, roof, door);
+
+    for (const wx of [-2.8, 2.8]) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.5, 0.14), glassMat);
+      win.position.set(wx, 2.0, -3.52);
+      g.add(win);
+    }
 
     const frontY = terrain.getHeightAt(p.x, p.z - 4.5);
     if (floorY - frontY > 0.24) {
@@ -1545,10 +1578,13 @@ export class PlacesSystem {
   }
 
   private buildFireStation(p: PlaceData, terrain: TerrainSystem, collision: CollisionGrid): void {
-    const fp = sampleFootprint(terrain, p.x, p.z, 6.0, 4.5);
-    const floorY = fp.maxY + 0.06;
+    // Separate osp-markowa-2 cleanly from agro-mix (was only 6.6m apart!) and bank-spoldzielczy
+    const px = p.id === 'osp-markowa-2' ? -1321.0 : p.x;
+    const pz = p.id === 'osp-markowa-2' ? -49.5 : p.z;
+    const fp = sampleFootprint(terrain, px, pz, 6.0, 4.5);
+    const floorY = fp.avgY + Math.min(0.32, fp.span * 0.35);
     const g = new THREE.Group();
-    g.position.set(p.x, floorY, p.z);
+    g.position.set(px, floorY, pz);
 
     const wallMat = new THREE.MeshStandardMaterial({ color: 0xf1ece1, roughness: 0.84 });
     const redMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.55 });
@@ -1588,8 +1624,8 @@ export class PlacesSystem {
     }
 
     const frontY = terrain.getHeightAt(
-      p.x + (rotY === 0 ? 0 : -7.0),
-      p.z + (rotY === 0 ? 5.6 : 0)
+      px + (rotY === 0 ? 0 : -7.0),
+      pz + (rotY === 0 ? 5.6 : 0)
     );
     if (floorY - frontY > 0.24) {
       buildEntranceSteps(
@@ -1621,7 +1657,7 @@ export class PlacesSystem {
     );
 
     this.group.add(g);
-    collision.addRect(p.x, p.z, 6.0, 4.6);
+    collision.addRect(px, pz, 6.0, 4.6);
   }
 
   private buildBusStops(data: MarkowaData, terrain: TerrainSystem): void {

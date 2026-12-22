@@ -445,6 +445,35 @@ export class TerrainSystem {
       }
     }
 
+    // Build smooth grading pads for isolated major landmark & place compounds
+    // (all verified outerR < min(nearest LoD2, nearest DW 881) so LoD2 buildings & main roads stay untouched)
+    const gradingDefs: { id: string; isPlace?: boolean; innerR: number; outerR: number }[] = [
+      { id: 'kosciol-sw-doroty', innerR: 20, outerR: 34 },
+      { id: 'muzeum-ulmow', innerR: 26, outerR: 58 },
+      { id: 'sad-pamieci', innerR: 16, outerR: 42 },
+      { id: 'skansen-markowa', innerR: 22, outerR: 44 },
+      { id: 'cmentarz-parafialny', innerR: 16, outerR: 38 },
+      { id: 'szkola-glowna', isPlace: true, innerR: 26, outerR: 40 },
+      { id: 'szkola-filialna-2', isPlace: true, innerR: 18, outerR: 32 },
+      { id: 'biedronka', isPlace: true, innerR: 18, outerR: 42 },
+      { id: 'pasaz-rossmann-pepco', isPlace: true, innerR: 16, outerR: 26 },
+      { id: 'stacja-paliw-ewa', isPlace: true, innerR: 15, outerR: 34 },
+    ];
+    const gradingPads: { cx: number; cz: number; innerR: number; outerR: number; targetY: number }[] = [];
+    for (const def of gradingDefs) {
+      const entity = def.isPlace
+        ? (this.data.places || []).find((p) => p.id === def.id)
+        : this.data.landmarks.find((l) => l.id === def.id);
+      if (!entity) continue;
+      gradingPads.push({
+        cx: entity.x,
+        cz: entity.z,
+        innerR: def.innerR,
+        outerR: def.outerR,
+        targetY: this.getHeightAt(entity.x, entity.z),
+      });
+    }
+
     for (let i = 0; i < pos.count; i++) {
       const vx = pos.getX(i);
       const vz = pos.getZ(i);
@@ -468,6 +497,26 @@ export class TerrainSystem {
             const t = 1 - Math.sqrt(minDSq) / 6;
             vy -= t * 0.42;
           }
+        }
+        // Smoothstep blend onto isolated flat landmark/place terraces
+        let wSum = 0;
+        let ySum = 0;
+        let maxW = 0;
+        for (let pIdx = 0; pIdx < gradingPads.length; pIdx++) {
+          const pad = gradingPads[pIdx];
+          const dx = vx - pad.cx;
+          const dz = vz - pad.cz;
+          const dist = Math.hypot(dx, dz);
+          if (dist < pad.outerR) {
+            const t = THREE.MathUtils.clamp((pad.outerR - dist) / (pad.outerR - pad.innerR), 0, 1);
+            const w = t * t * (3 - 2 * t);
+            wSum += w;
+            ySum += w * pad.targetY;
+            if (w > maxW) maxW = w;
+          }
+        }
+        if (wSum > 0) {
+          vy = vy * (1 - maxW) + (ySum / wSum) * maxW;
         }
         colors[i * 3] = 1.0;
         colors[i * 3 + 1] = 1.0;

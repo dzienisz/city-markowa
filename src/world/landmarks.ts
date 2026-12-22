@@ -282,7 +282,7 @@ export class LandmarksSystem {
     g.position.set(x, 0, z);
 
     const fp = sampleFootprint(terrain, x, z, 11.5, 18.5);
-    const floorY = fp.maxY + 0.12;
+    const floorY = Math.max(fp.avgY + 0.32, fp.maxY + 0.08);
     const plinthBottomLocal = fp.minY - floorY - 1.6;
 
     const churchGroup = new THREE.Group();
@@ -372,13 +372,13 @@ export class LandmarksSystem {
     apsePlinth.receiveShadow = true;
     churchGroup.add(mainPlinth, trPlinth, towPlinth, apsePlinth);
 
-    // Dynamic front entrance stairs descending directly to hillside terrain
-    const frontGroundY = terrain.getHeightAt(x, z + 21.2);
+    // Dynamic front entrance stairs starting cleanly outside clock tower wall (z = 18.55)
+    const frontGroundY = terrain.getHeightAt(x, z + 20.4);
     buildEntranceSteps(
       churchGroup,
       0,
-      17.4,
-      7.6,
+      18.55,
+      6.0,
       0.0,
       frontGroundY - floorY,
       0,
@@ -389,19 +389,19 @@ export class LandmarksSystem {
     );
     terrain.registerWalkablePad({
       cx: x,
-      cz: z + 17.4,
-      halfW: 4.0,
-      halfD: 0.6,
+      cz: z + 18.55,
+      halfW: 3.1,
+      halfD: 0.5,
       topY: floorY,
-      rampMargin: 0.5,
+      rampMargin: 0.4,
     });
 
     for (const side of [-1, 1]) {
-      const by = terrain.getHeightAt(x + side * 4.1, z + 20.6);
+      const by = terrain.getHeightAt(x + side * 3.6, z + 22.0);
       const bolPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 1.35, 8), ironMat);
-      bolPost.position.set(side * 4.1, by + 0.35, 20.6);
+      bolPost.position.set(side * 3.6, by + 0.35, 22.0);
       const bolLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), this.bollardMat);
-      bolLamp.position.set(side * 4.1, by + 1.05, 20.6);
+      bolLamp.position.set(side * 3.6, by + 1.05, 22.0);
       g.add(bolPost, bolLamp);
     }
 
@@ -583,7 +583,7 @@ export class LandmarksSystem {
     const plebWX = x + 20.5;
     const plebWZ = z + 14.0;
     const plebFp = sampleFootprint(terrain, plebWX, plebWZ, 6.0, 7.8);
-    const plebFloorY = plebFp.maxY + 0.12;
+    const plebFloorY = Math.max(plebFp.avgY + 0.25, plebFp.maxY + 0.06);
     const plebania = new THREE.Group();
     plebania.position.set(20.5, plebFloorY, 14.0);
     const plebPlinth = createPlinthMesh(11.8, 15.3, 0.05, plebFp.minY - plebFloorY - 1.3, stoneMat);
@@ -613,16 +613,17 @@ export class LandmarksSystem {
     }
     g.add(plebania);
 
-    // Terrain-conforming churchyard wall, stone gate pillars & wrought-iron fence
+    // Terrain-conforming churchyard wall, stone gate pillars & wrought-iron fence (z = 23.6, clear of front stairs)
+    const wallZ = 23.6;
     for (const side of [-1, 1]) {
-      const innerX = side * 2.8;
-      const outerX = side * 11.0;
+      const innerX = side * 3.8;
+      const outerX = side * 11.8;
       const wall = buildTerrainConformingWall(
         terrain,
         x + Math.min(innerX, outerX),
-        z + 22.0,
+        z + wallZ,
         x + Math.max(innerX, outerX),
-        z + 22.0,
+        z + wallZ,
         0.78,
         0.45,
         ochreMat,
@@ -633,26 +634,26 @@ export class LandmarksSystem {
       );
       g.add(wall);
 
-      const postH = terrain.getHeightAt(x + side * 2.4, z + 22.0);
+      const postH = terrain.getHeightAt(x + side * 3.4, z + wallZ);
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.65, 0.75), stoneMat);
-      post.position.set(side * 2.4, postH + 0.52, 22.0);
+      post.position.set(side * 3.4, postH + 0.52, wallZ);
       post.castShadow = true;
       g.add(post);
 
-      const r0y = terrain.getHeightAt(x + innerX, z + 22.0) + 1.38;
-      const r1y = terrain.getHeightAt(x + outerX, z + 22.0) + 1.38;
-      const pA = new THREE.Vector3(innerX, r0y, 22.0);
-      const pB = new THREE.Vector3(outerX, r1y, 22.0);
+      const r0y = terrain.getHeightAt(x + innerX, z + wallZ) + 1.38;
+      const r1y = terrain.getHeightAt(x + outerX, z + wallZ) + 1.38;
+      const pA = new THREE.Vector3(innerX, r0y, wallZ);
+      const pB = new THREE.Vector3(outerX, r1y, wallZ);
       const railLen = pA.distanceTo(pB);
       const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, railLen), ironMat);
       topRail.position.copy(pA).add(pB).multiplyScalar(0.5);
       topRail.lookAt(pB);
       g.add(topRail);
 
-      for (let px = 3.2; px <= 10.6; px += 0.9) {
-        const py = terrain.getHeightAt(x + side * px, z + 22.0);
+      for (let px = 4.2; px <= 11.4; px += 0.9) {
+        const py = terrain.getHeightAt(x + side * px, z + wallZ);
         const picket = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.72, 5), ironMat);
-        picket.position.set(side * px, py + 1.05, 22.0);
+        picket.position.set(side * px, py + 1.05, wallZ);
         g.add(picket);
       }
     }
@@ -672,9 +673,9 @@ export class LandmarksSystem {
     const g = new THREE.Group();
     g.position.set(x, 0, z);
 
-    // Sample the Memory Plaza terrace (x+2, z+7, 44x26m covering z=-6..+20)
-    const plazaFp = sampleFootprint(terrain, x + 2.0, z + 7.0, 21.5, 13.0);
-    const plazaTopY = plazaFp.maxY + 0.15;
+    // Full 44x34m Memory Plaza centered at (2.0, 3.0) spanning z=-14..+20 so Corten house sits 100% cleanly on plaza
+    const plazaFp = sampleFootprint(terrain, x + 2.0, z + 3.0, 21.5, 16.5);
+    const plazaTopY = Math.max(plazaFp.avgY + 0.35, plazaFp.maxY + 0.08);
     const plazaBottomLocal = plazaFp.minY - plazaTopY - 1.8;
 
     const mGroup = new THREE.Group();
@@ -726,10 +727,10 @@ export class LandmarksSystem {
       roughness: 0.2,
     });
 
-    // 1. Light architectural concrete Memory Plaza (Plac Pamięci) & retaining terrace (mur oporowy)
-    const plaza = createPlinthMesh(44, 26, 0.0, plazaBottomLocal, concreteMat);
+    // 1. Light architectural concrete Memory Plaza (Plac Pamięci) & retaining terrace (44x34m)
+    const plaza = createPlinthMesh(44, 34, 0.0, plazaBottomLocal, concreteMat);
     plaza.position.x = 2.0;
-    plaza.position.z = 7.0;
+    plaza.position.z = 3.0;
     mGroup.add(plaza);
 
     // Subtle dark steel parapet coping along outer front terrace edges (center 8.4m open for grand stairs)
@@ -743,8 +744,8 @@ export class LandmarksSystem {
       mGroup.add(coping);
     }
 
-    // Grand ceremonial concrete front staircase descending from Memory Plaza to hillside terrain
-    const frontGroundY = terrain.getHeightAt(x + 2.0, z + 24.5);
+    // Crisp architectural concrete front staircase descending from Memory Plaza to graded lawn
+    const frontGroundY = terrain.getHeightAt(x + 2.0, z + 22.2);
     buildEntranceSteps(
       mGroup,
       2.0,
@@ -760,9 +761,9 @@ export class LandmarksSystem {
     );
     terrain.registerWalkablePad({
       cx: x + 2.0,
-      cz: z + 7.0,
+      cz: z + 3.0,
       halfW: 21.8,
-      halfD: 12.8,
+      halfD: 16.8,
       topY: plazaTopY,
       rampMargin: 0.5,
     });
@@ -779,17 +780,17 @@ export class LandmarksSystem {
       mGroup.add(tile);
     }
 
-    // Rear concrete foundation plinth under back half of Corten house (z = -17.8..-6.0)
-    const rearFp = sampleFootprint(terrain, x - 3.4, z - 12.0, 7.6, 6.0);
+    // Matching concrete foundation strip under the rear 3.8m of Corten house (z = -17.8..-14.0)
+    const rearFp = sampleFootprint(terrain, x - 3.4, z - 15.9, 7.6, 2.0);
     const rearPlinth = createPlinthMesh(
       15.2,
-      11.8,
+      4.0,
       0.0,
       Math.min(plazaBottomLocal, rearFp.minY - plazaTopY - 1.4),
       concreteMat
     );
     rearPlinth.position.x = -3.4;
-    rearPlinth.position.z = -11.9;
+    rearPlinth.position.z = -15.9;
     mGroup.add(rearPlinth);
 
     // 2. Main Archetypal House Volume Clad ENTIRELY in Corten Steel (walls + flush gable roof, NO eaves!)
@@ -1014,25 +1015,43 @@ export class LandmarksSystem {
     berm.receiveShadow = true;
     mGroup.add(berm);
 
-    // Solid side enclosure under berm so it integrates cleanly down to retaining base
+    // Clean closed right-side outer triangle & rear wall flush with plaza top (y0 = 0)
     const bermSideGeom = new THREE.BufferGeometry();
     bermSideGeom.setAttribute(
       'position',
       new THREE.Float32BufferAttribute(
         [
-          21.5, plazaBottomLocal, 8.8,
-          21.5, plazaBottomLocal, -2.5,
-          21.5, y0 + 4.4, -2.5,
           21.5, y0, 8.8,
+          21.5, y0, -2.5,
+          21.5, y0 + 4.4, -2.5,
         ],
         3
       )
     );
-    bermSideGeom.setIndex([0, 1, 2, 0, 2, 3]);
+    bermSideGeom.setIndex([0, 1, 2]);
     bermSideGeom.computeVertexNormals();
     const bermSide = new THREE.Mesh(bermSideGeom, grassBermMat);
     bermSide.receiveShadow = true;
     mGroup.add(bermSide);
+
+    const bermBackGeom = new THREE.BufferGeometry();
+    bermBackGeom.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(
+        [
+          21.5, y0, -2.5,
+          14.8, y0, -2.5,
+          14.8, y0 + 4.4, -2.5,
+          21.5, y0 + 4.4, -2.5,
+        ],
+        3
+      )
+    );
+    bermBackGeom.setIndex([0, 1, 2, 0, 2, 3]);
+    bermBackGeom.computeVertexNormals();
+    const bermBack = new THREE.Mesh(bermBackGeom, grassBermMat);
+    bermBack.receiveShadow = true;
+    mGroup.add(bermBack);
 
     for (let st = 0; st < 12; st++) {
       const step = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.34, 0.72), concreteMat);
@@ -1078,17 +1097,17 @@ export class LandmarksSystem {
     });
     const pathMat = new THREE.MeshStandardMaterial({ color: 0xa49b8d, roughness: 0.9 });
 
-    // Terrain-conforming cross paths following the orchard hillside
+    // Subtle flush gravel cross paths following the orchard lawn
     const path1 = buildTerrainConformingPath(
       terrain,
       x - 14,
       z,
       x + 14,
       z,
-      2.6,
+      2.4,
       pathMat,
-      0.09,
-      0.55,
+      0.05,
+      0.28,
       2.0,
       x,
       z
@@ -1099,19 +1118,19 @@ export class LandmarksSystem {
       z - 14,
       x,
       z + 14,
-      2.6,
+      2.4,
       pathMat,
-      0.09,
-      0.55,
+      0.05,
+      0.28,
       2.0,
       x,
       z
     );
     g.add(path1, path2);
 
-    // Central granite monument on a level retaining pedestal
+    // Central granite monument on a dignified low pedestal
     const monFp = sampleFootprint(terrain, x, z, 4.7, 4.7);
-    const monTopY = monFp.maxY + 0.15;
+    const monTopY = Math.max(monFp.avgY + 0.22, monFp.maxY + 0.08);
     const monGroup = new THREE.Group();
     monGroup.position.set(0, monTopY, 0);
     const step1 = createPlinthMesh(9.2, 9.2, 0.0, monFp.minY - monTopY - 1.2, graniteMat);
@@ -1293,7 +1312,7 @@ export class LandmarksSystem {
     const cotWX = x - 8;
     const cotWZ = z - 4;
     const cotFp = sampleFootprint(terrain, cotWX, cotWZ, 7.1, 4.1);
-    const cottageY = cotFp.maxY + 0.12;
+    const cottageY = Math.max(cotFp.avgY + 0.22, cotFp.maxY + 0.06);
     const cottage = new THREE.Group();
     cottage.position.set(-8, cottageY, -4);
 
@@ -1346,7 +1365,7 @@ export class LandmarksSystem {
     for (const px of [-6.5, -3.2, 0.1, 3.4, 6.5]) {
       for (const pz of [-4.3, 4.3]) {
         const postBottom = terrain.getHeightAt(cotWX + px, cotWZ + pz) - cottageY - 0.5;
-        const postTop = 3.08;
+        const postTop = 2.76;
         const postH = Math.max(2.0, postTop - postBottom);
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, postH, 8), postWoodMat);
         post.position.set(px, postBottom + postH * 0.5, pz);
@@ -1407,7 +1426,7 @@ export class LandmarksSystem {
     const millWX = x + 12.5;
     const millWZ = z - 2;
     const millFp = sampleFootprint(terrain, millWX, millWZ, 2.5, 2.8);
-    const millY = millFp.maxY + 0.08;
+    const millY = Math.max(millFp.avgY + 0.22, millFp.maxY + 0.06);
     const mill = new THREE.Group();
     mill.position.set(12.5, millY, -2);
 
@@ -1486,7 +1505,7 @@ export class LandmarksSystem {
     const forgeWX = x + 11.5;
     const forgeWZ = z + 9.5;
     const forgeFp = sampleFootprint(terrain, forgeWX, forgeWZ, 3.5, 2.8);
-    const forgeY = forgeFp.maxY + 0.1;
+    const forgeY = Math.max(forgeFp.avgY + 0.22, forgeFp.maxY + 0.06);
     const forge = new THREE.Group();
     forge.position.set(11.5, forgeY, 9.5);
     const forgePlinth = createPlinthMesh(7.0, 5.6, 0.0, forgeFp.minY - forgeY - 1.2, podmurMat);
@@ -1514,7 +1533,7 @@ export class LandmarksSystem {
     const solekWX = x + 3.2;
     const solekWZ = z - 5.5;
     const solekFp = sampleFootprint(terrain, solekWX, solekWZ, 2.2, 1.9);
-    const solekY = solekFp.maxY + 0.1;
+    const solekY = Math.max(solekFp.avgY + 0.22, solekFp.maxY + 0.06);
     const solek = new THREE.Group();
     solek.position.set(3.2, solekY, -5.5);
     const solekPlinth = createPlinthMesh(4.4, 3.8, 0.0, solekFp.minY - solekY - 1.2, podmurMat);
@@ -1602,7 +1621,7 @@ export class LandmarksSystem {
     const barnWX = x - 3.5;
     const barnWZ = z + 10;
     const barnFp = sampleFootprint(terrain, barnWX, barnWZ, 5.4, 3.2);
-    const barnY = barnFp.maxY + 0.1;
+    const barnY = Math.max(barnFp.avgY + 0.22, barnFp.maxY + 0.06);
     const barnGroup = new THREE.Group();
     barnGroup.position.set(-3.5, barnY, 10);
 
@@ -1719,23 +1738,32 @@ export class LandmarksSystem {
       g.add(znicz);
     }
 
-    // Terrain-conforming stone perimeter walls
-    for (const wz of [-12.5, 12.5]) {
-      const wall = buildTerrainConformingWall(
-        terrain,
-        x - 12,
-        z + wz,
-        x + 12,
-        z + wz,
-        1.15,
-        0.45,
-        stoneMat,
-        2.4,
-        0.8,
-        x,
-        z
-      );
-      g.add(wall);
+    // Terrain-conforming stone perimeter walls on all 4 sides with East & South entrance gates + stone pillars
+    // North wall (full)
+    g.add(buildTerrainConformingWall(terrain, x - 12, z - 12.5, x + 12, z - 12.5, 1.15, 0.45, stoneMat, 2.4, 0.8, x, z));
+    // West wall (full)
+    g.add(buildTerrainConformingWall(terrain, x - 12, z - 12.5, x - 12, z + 12.5, 1.15, 0.45, stoneMat, 2.4, 0.8, x, z));
+    // South wall with 3.4m central entrance gate (x = -1.7 .. +1.7)
+    g.add(buildTerrainConformingWall(terrain, x - 12, z + 12.5, x - 1.7, z + 12.5, 1.15, 0.45, stoneMat, 2.4, 0.8, x, z));
+    g.add(buildTerrainConformingWall(terrain, x + 1.7, z + 12.5, x + 12, z + 12.5, 1.15, 0.45, stoneMat, 2.4, 0.8, x, z));
+    // East wall with 3.4m entrance gate (z = -9.0 .. -5.6) facing the real OSM access path
+    g.add(buildTerrainConformingWall(terrain, x + 12, z - 12.5, x + 12, z - 9.0, 1.15, 0.45, stoneMat, 2.0, 0.8, x, z));
+    g.add(buildTerrainConformingWall(terrain, x + 12, z - 5.6, x + 12, z + 12.5, 1.15, 0.45, stoneMat, 2.4, 0.8, x, z));
+
+    // Twin stone gate pillars flanking both cemetery entrances
+    const pillarCoords: [number, number][] = [
+      [-1.95, 12.5],
+      [1.95, 12.5],
+      [12.0, -9.25],
+      [12.0, -5.35],
+    ];
+    for (const [px, pz] of pillarCoords) {
+      const py = terrain.getHeightAt(x + px, z + pz);
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.85, 2.45, 0.85), stoneMat);
+      pillar.position.set(px, py + 0.55, pz);
+      pillar.castShadow = true;
+      pillar.receiveShadow = true;
+      g.add(pillar);
     }
 
     // Individual tombstones snapped to exact hillside height

@@ -137,7 +137,7 @@ export function buildEntranceSteps(
     stairGroup.add(step);
   }
 
-  if (cheekMat && steps >= 2) {
+  if (cheekMat && width >= 4.0 && steps >= 3) {
     const cheekW = 0.24;
     const topFront = topLocalY + 0.16;
     const topBack = groundLocalY + 0.26;
