@@ -103,60 +103,145 @@ function buildWaterTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.Canvas
   return { map, bumpMap };
 }
 
+interface ExcludeBox {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function computeMiterNormal(pts: [number, number][], i: number): [number, number] {
+  const curr = pts[i];
+  let tx = 0;
+  let tz = 0;
+  if (i > 0) {
+    const dx = curr[0] - pts[i - 1][0];
+    const dz = curr[1] - pts[i - 1][1];
+    const len = Math.hypot(dx, dz);
+    if (len > 1e-4) {
+      tx += dx / len;
+      tz += dz / len;
+    }
+  }
+  if (i < pts.length - 1) {
+    const dx = pts[i + 1][0] - curr[0];
+    const dz = pts[i + 1][1] - curr[1];
+    const len = Math.hypot(dx, dz);
+    if (len > 1e-4) {
+      tx += dx / len;
+      tz += dz / len;
+    }
+  }
+  const tLen = Math.hypot(tx, tz) || 1;
+  return [-tz / tLen, tx / tLen];
+}
+
+function clipPolylineOutsideBoxes(
+  rawPts: [number, number][],
+  boxes: ExcludeBox[],
+  step = 2.5
+): [number, number][][] {
+  if (boxes.length === 0 || rawPts.length < 2) return [rawPts];
+  const pts = resamplePolyline(rawPts, step);
+  const chunks: [number, number][][] = [];
+  let curr: [number, number][] = [];
+  for (const pt of pts) {
+    const inside = boxes.some(
+      (b) => pt[0] >= b.minX && pt[0] <= b.maxX && pt[1] >= b.minZ && pt[1] <= b.maxZ
+    );
+    if (!inside) {
+      curr.push(pt);
+    } else if (curr.length >= 2) {
+      chunks.push(curr);
+      curr = [];
+    } else {
+      curr = [];
+    }
+  }
+  if (curr.length >= 2) chunks.push(curr);
+  return chunks;
+}
+
 function buildRibbonGeometry(
   polylines: { p: [number, number][]; w: number }[],
   terrain: TerrainSystem,
   yOffset: number,
   maxSegLen = 8,
   uvScaleV = 12,
-  uvScaleU = 1
+  uvScaleU = 1,
+  withSkirts = true,
+  threeLaneDeck = false
 ): THREE.BufferGeometry | null {
   const geoms: THREE.BufferGeometry[] = [];
 
   for (const line of polylines) {
     if (line.p.length < 2) continue;
-
-    const pts: [number, number][] = [line.p[0]];
-    for (let i = 1; i < line.p.length; i++) {
-      const [ax, az] = line.p[i - 1];
-      const [bx, bz] = line.p[i];
-      const d = Math.hypot(bx - ax, bz - az);
-      const n = Math.max(1, Math.ceil(d / maxSegLen));
-      for (let s = 1; s <= n; s++) {
-        const t = s / n;
-        pts.push([ax + (bx - ax) * t, az + (bz - az) * t]);
-      }
-    }
-
+    const pts = resamplePolyline(line.p, maxSegLen);
     const halfW = line.w * 0.5;
     const pos: number[] = [];
     const uvs: number[] = [];
     const idx: number[] = [];
     let distAcc = 0;
 
+    const vertsPerRow = !withSkirts ? 2 : threeLaneDeck ? 5 : 4;
+    const skirtExtra = threeLaneDeck ? 0.28 : 0.2;
+    const skirtDrop = threeLaneDeck ? 0.25 : 0.22;
+
     for (let i = 0; i < pts.length; i++) {
       const [px, pz] = pts[i];
       if (i > 0) {
         distAcc += Math.hypot(px - pts[i - 1][0], pz - pts[i - 1][1]);
       }
-      const prev = pts[Math.max(0, i - 1)];
-      const next = pts[Math.min(pts.length - 1, i + 1)];
-      const dx = next[0] - prev[0];
-      const dz = next[1] - prev[1];
-      const len = Math.hypot(dx, dz) || 1;
-      const nx = -dz / len;
-      const nz = dx / len;
-      const y = terrain.getHeightAt(px, pz) + yOffset;
+      const [nx, nz] = computeMiterNormal(pts, i);
+      const lx = px - nx * halfW;
+      const lz = pz - nz * halfW;
+      const rx = px + nx * halfW;
+      const rz = pz + nz * halfW;
 
-      pos.push(px - nx * halfW, y, pz - nz * halfW);
-      pos.push(px + nx * halfW, y, pz + nz * halfW);
-      uvs.push(0, distAcc / uvScaleV);
-      uvs.push(uvScaleU, distAcc / uvScaleV);
+      const hL = terrain.getHeightAt(lx, lz);
+      const hR = terrain.getHeightAt(rx, rz);
+      const vUv = distAcc / uvScaleV;
+
+      if (!withSkirts) {
+        pos.push(lx, hL + yOffset, lz);
+        pos.push(rx, hR + yOffset, rz);
+        uvs.push(0, vUv, uvScaleU, vUv);
+      } else if (threeLaneDeck) {
+        const hC = terrain.getHeightAt(px, pz);
+        const yC = Math.max(hC, (hL + hR) * 0.5) + yOffset + 0.015;
+        const lSkX = px - nx * (halfW + skirtExtra);
+        const lSkZ = pz - nz * (halfW + skirtExtra);
+        const rSkX = px + nx * (halfW + skirtExtra);
+        const rSkZ = pz + nz * (halfW + skirtExtra);
+        pos.push(
+          lSkX, hL - skirtDrop, lSkZ,
+          lx, hL + yOffset, lz,
+          px, yC, pz,
+          rx, hR + yOffset, rz,
+          rSkX, hR - skirtDrop, rSkZ
+        );
+        uvs.push(0, vUv, 0, vUv, uvScaleU * 0.5, vUv, uvScaleU, vUv, uvScaleU, vUv);
+      } else {
+        const lSkX = px - nx * (halfW + skirtExtra);
+        const lSkZ = pz - nz * (halfW + skirtExtra);
+        const rSkX = px + nx * (halfW + skirtExtra);
+        const rSkZ = pz + nz * (halfW + skirtExtra);
+        pos.push(
+          lSkX, hL - skirtDrop, lSkZ,
+          lx, hL + yOffset, lz,
+          rx, hR + yOffset, rz,
+          rSkX, hR - skirtDrop, rSkZ
+        );
+        uvs.push(0, vUv, 0, vUv, uvScaleU, vUv, uvScaleU, vUv);
+      }
 
       if (i < pts.length - 1) {
-        const base = i * 2;
-        idx.push(base, base + 1, base + 2);
-        idx.push(base + 1, base + 3, base + 2);
+        const b = i * vertsPerRow;
+        const nb = (i + 1) * vertsPerRow;
+        for (let k = 0; k < vertsPerRow - 1; k++) {
+          idx.push(b + k, b + k + 1, nb + k);
+          idx.push(b + k + 1, nb + k + 1, nb + k);
+        }
       }
     }
 
@@ -279,18 +364,7 @@ function buildExtrudedSidewalkParts(
   for (const line of polylines) {
     if (line.p.length < 2) continue;
 
-    const pts: [number, number][] = [line.p[0]];
-    for (let i = 1; i < line.p.length; i++) {
-      const [ax, az] = line.p[i - 1];
-      const [bx, bz] = line.p[i];
-      const d = Math.hypot(bx - ax, bz - az);
-      const n = Math.max(1, Math.ceil(d / 6));
-      for (let s = 1; s <= n; s++) {
-        const t = s / n;
-        pts.push([ax + (bx - ax) * t, az + (bz - az) * t]);
-      }
-    }
-
+    const pts = resamplePolyline(line.p, 4.0);
     const halfW = line.w * 0.5;
     const pPos: number[] = [];
     const pUv: number[] = [];
@@ -301,29 +375,30 @@ function buildExtrudedSidewalkParts(
     const cIdx: number[] = [];
 
     let distAcc = 0;
-    const topY = 0.29;
-    const curbTopY = 0.31;
-    const baseDropY = 0.04;
+    const topY = 0.22;
+    const curbTopY = 0.24;
 
     for (let i = 0; i < pts.length; i++) {
       const [px, pz] = pts[i];
       if (i > 0) distAcc += Math.hypot(px - pts[i - 1][0], pz - pts[i - 1][1]);
-      const prev = pts[Math.max(0, i - 1)];
-      const next = pts[Math.min(pts.length - 1, i + 1)];
-      const dx = next[0] - prev[0];
-      const dz = next[1] - prev[1];
-      const len = Math.hypot(dx, dz) || 1;
-      const nx = -dz / len;
-      const nz = dx / len;
-      const gy = terrain.getHeightAt(px, pz);
+      const [nx, nz] = computeMiterNormal(pts, i);
+
+      const lx = px - nx * halfW;
+      const lz = pz - nz * halfW;
+      const rx = px + nx * halfW;
+      const rz = pz + nz * halfW;
+      const hL = terrain.getHeightAt(lx, lz);
+      const hR = terrain.getHeightAt(rx, rz);
+      const baseL = hL - 0.35;
+      const baseR = hR - 0.35;
       const vUv = distAcc / 2.6;
 
-      // Top paver deck + outer drop skirt
+      // Top paver deck with independent left/right heights + deep ground-sunk skirts
       pPos.push(
-        px - nx * halfW, gy + topY, pz - nz * halfW,
-        px + nx * halfW, gy + topY, pz + nz * halfW,
-        px + nx * (halfW + 0.06), gy + baseDropY, pz + nz * (halfW + 0.06),
-        px - nx * (halfW + 0.06), gy + baseDropY, pz - nz * (halfW + 0.06)
+        lx, hL + topY, lz,
+        rx, hR + topY, rz,
+        px + nx * (halfW + 0.08), baseR, pz + nz * (halfW + 0.08),
+        px - nx * (halfW + 0.08), baseL, pz - nz * (halfW + 0.08)
       );
       pUv.push(0, vUv, 1, vUv, 1.05, vUv, -0.05, vUv);
 
@@ -338,17 +413,26 @@ function buildExtrudedSidewalkParts(
         pIdx.push(b + 3, b, nb + 3, b, nb, nb + 3);
       }
 
+      // Solid start & end caps so driveway cutouts look like finished concrete ends
+      if (i === 0) {
+        pIdx.push(0, 3, 2, 0, 2, 1);
+      }
+      if (i === pts.length - 1) {
+        const b = i * 4;
+        pIdx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+      }
+
       if (withCurbs) {
         // Raised concrete curb along inner edge (-halfW) and outer edging (+halfW)
         const cIn0 = -halfW - 0.16;
         const cIn1 = -halfW;
         cPos.push(
-          px + nx * cIn0, gy + baseDropY, pz + nz * cIn0,
-          px + nx * cIn0, gy + curbTopY, pz + nz * cIn0,
-          px + nx * cIn1, gy + curbTopY, pz + nz * cIn1,
-          px + nx * halfW, gy + curbTopY, pz + nz * halfW,
-          px + nx * (halfW + 0.1), gy + curbTopY, pz + nz * (halfW + 0.1),
-          px + nx * (halfW + 0.12), gy + baseDropY, pz + nz * (halfW + 0.12)
+          px + nx * cIn0, baseL, pz + nz * cIn0,
+          px + nx * cIn0, hL + curbTopY, pz + nz * cIn0,
+          px + nx * cIn1, hL + curbTopY, pz + nz * cIn1,
+          px + nx * halfW, hR + curbTopY, pz + nz * halfW,
+          px + nx * (halfW + 0.1), hR + curbTopY, pz + nz * (halfW + 0.1),
+          px + nx * (halfW + 0.12), baseR, pz + nz * (halfW + 0.12)
         );
         cUv.push(0, vUv, 0.3, vUv, 0.6, vUv, 0, vUv, 0.3, vUv, 0.5, vUv);
         if (i < pts.length - 1) {
@@ -439,6 +523,7 @@ export class RoadsAndWaterSystem {
   private readonly surfaceCell = 28;
   private readonly surfaceGrid = new Map<string, SurfaceSeg[]>();
   private readonly bridgesList: BridgeDeck[] = [];
+  private readonly excludeBoxes: ExcludeBox[] = [];
   private lampMat: THREE.MeshStandardMaterial | null = null;
   private lampLights: THREE.PointLight[] = [];
 
@@ -496,6 +581,26 @@ export class RoadsAndWaterSystem {
   }
 
   constructor(data: MarkowaData, terrain: TerrainSystem) {
+    // Exclude landmark terraces so OSM paths & park walkways stop cleanly at plaza edges
+    const mus = data.landmarks.find((l) => l.id === 'muzeum-ulmow');
+    if (mus) {
+      this.excludeBoxes.push({
+        minX: mus.x - 20.5,
+        maxX: mus.x + 24.5,
+        minZ: mus.z - 15.0,
+        maxZ: mus.z + 21.0,
+      });
+    }
+    const ch = data.landmarks.find((l) => l.id === 'kosciol-sw-doroty');
+    if (ch) {
+      this.excludeBoxes.push({
+        minX: ch.x - 10.8,
+        maxX: ch.x + 10.8,
+        minZ: ch.z - 18.0,
+        maxZ: ch.z + 18.2,
+      });
+    }
+
     this.buildRoads(data, terrain);
     this.buildSidewalks(data, terrain);
     this.buildCrosswalks(data, terrain);
@@ -513,7 +618,14 @@ export class RoadsAndWaterSystem {
       path: [],
     };
     for (const r of data.roads) {
-      groups[r.k].push({ p: r.p, w: r.w });
+      if (r.k === 'path') {
+        const clipped = clipPolylineOutsideBoxes(r.p, this.excludeBoxes, 2.5);
+        for (const ch of clipped) {
+          groups.path.push({ p: ch, w: r.w });
+        }
+      } else {
+        groups[r.k].push({ p: r.p, w: r.w });
+      }
     }
 
     const asphaltMaps = loadAsphaltPBRMaps();
@@ -526,11 +638,13 @@ export class RoadsAndWaterSystem {
       roughness: number;
       polyOffset: number;
       usePbr: boolean;
+      maxSegLen: number;
+      threeLane: boolean;
     }[] = [
-      { kind: 'path', yOffset: 0.08, dashed: false, color: '#7a6852', roughness: 0.96, polyOffset: -1, usePbr: false },
-      { kind: 'service', yOffset: 0.11, dashed: false, color: '#61666c', roughness: 0.9, polyOffset: -2, usePbr: true },
-      { kind: 'local', yOffset: 0.14, dashed: false, color: '#4c5259', roughness: 0.87, polyOffset: -3, usePbr: true },
-      { kind: 'main', yOffset: 0.17, dashed: true, color: '#393e45', roughness: 0.84, polyOffset: -4, usePbr: true },
+      { kind: 'path', yOffset: 0.06, dashed: false, color: '#7a6852', roughness: 0.96, polyOffset: -1, usePbr: false, maxSegLen: 5.0, threeLane: false },
+      { kind: 'service', yOffset: 0.1, dashed: false, color: '#61666c', roughness: 0.9, polyOffset: -2, usePbr: true, maxSegLen: 5.0, threeLane: false },
+      { kind: 'local', yOffset: 0.14, dashed: false, color: '#4c5259', roughness: 0.87, polyOffset: -3, usePbr: true, maxSegLen: 4.0, threeLane: true },
+      { kind: 'main', yOffset: 0.17, dashed: true, color: '#393e45', roughness: 0.84, polyOffset: -4, usePbr: true, maxSegLen: 4.0, threeLane: true },
     ];
 
     for (const s of specs) {
@@ -538,7 +652,16 @@ export class RoadsAndWaterSystem {
       for (const r of groups[s.kind]) {
         this.addSurfacePolyline(r.p, r.w * 0.5, lift);
       }
-      const geom = buildRibbonGeometry(groups[s.kind], terrain, s.yOffset, 8, 10, 1);
+      const geom = buildRibbonGeometry(
+        groups[s.kind],
+        terrain,
+        s.yOffset,
+        s.maxSegLen,
+        10,
+        1,
+        true,
+        s.threeLane
+      );
       if (!geom) continue;
       const tex = buildAsphaltTexture(s.dashed, s.color);
       const mat = new THREE.MeshStandardMaterial({
@@ -564,11 +687,14 @@ export class RoadsAndWaterSystem {
     const roadSidewalks: { p: [number, number][]; w: number }[] = [];
     const independentPaths: { p: [number, number][]; w: number }[] = [];
 
-    // 1. Official GUGiK BDOT10k + OSM pedestrian paths
+    // 1. Official GUGiK BDOT10k + OSM pedestrian paths clipped outside landmark terraces
     if (data.sidewalks) {
       for (const sw of data.sidewalks) {
         if (sw.p.length >= 2) {
-          independentPaths.push({ p: sw.p, w: sw.w || 2.0 });
+          const clipped = clipPolylineOutsideBoxes(sw.p, this.excludeBoxes, 2.5);
+          for (const ch of clipped) {
+            independentPaths.push({ p: ch, w: sw.w || 2.0 });
+          }
         }
       }
     }
@@ -635,16 +761,26 @@ export class RoadsAndWaterSystem {
     }
 
     for (const sw of roadSidewalks) {
-      this.addSurfacePolyline(sw.p, sw.w * 0.5 + 0.16, 0.3);
+      this.addSurfacePolyline(sw.p, sw.w * 0.5 + 0.16, 0.23);
     }
     for (const sw of independentPaths) {
-      this.addSurfacePolyline(sw.p, sw.w * 0.5 + 0.1, 0.3);
+      this.addSurfacePolyline(sw.p, sw.w * 0.5 + 0.1, 0.08);
     }
 
     const mainBuilt = buildExtrudedSidewalkParts(roadSidewalks, terrain, true);
-    const indepBuilt = buildExtrudedSidewalkParts(independentPaths, terrain, false);
+    // Render OSM park/pedestrian footpaths as flush terrain-hugging ribbons (no 30cm walls!)
+    const indepRibbon = buildRibbonGeometry(
+      independentPaths,
+      terrain,
+      0.07,
+      4.0,
+      2.6,
+      1,
+      true,
+      false
+    );
 
-    const paverGeoms = [mainBuilt.pavers, indepBuilt.pavers].filter(
+    const paverGeoms = [mainBuilt.pavers, indepRibbon].filter(
       (g): g is THREE.BufferGeometry => g !== null
     );
     if (paverGeoms.length > 0) {
@@ -756,12 +892,16 @@ export class RoadsAndWaterSystem {
       if (tooClose) continue;
 
       const [cx, cz] = bestPt;
-      const cy = terrain.getHeightAt(cx, cz) + 0.21;
-      const cwGeom = new THREE.PlaneGeometry(bestWidth - 0.5, 3.5);
+      const cwGeom = new THREE.PlaneGeometry(bestWidth - 0.5, 3.5, 4, 3);
       cwGeom.rotateX(-Math.PI / 2);
+      cwGeom.rotateY(bestAngle);
+      cwGeom.translate(cx, 0, cz);
+      const cwPos = cwGeom.attributes.position as THREE.BufferAttribute;
+      for (let vi = 0; vi < cwPos.count; vi++) {
+        cwPos.setY(vi, terrain.getHeightAt(cwPos.getX(vi), cwPos.getZ(vi)) + 0.2);
+      }
+      cwGeom.computeVertexNormals();
       const cwMesh = new THREE.Mesh(cwGeom, cwMat);
-      cwMesh.position.set(cx, cy, cz);
-      cwMesh.rotation.y = bestAngle;
       cwMesh.receiveShadow = true;
       this.group.add(cwMesh);
 
@@ -776,7 +916,7 @@ export class RoadsAndWaterSystem {
   }
 
   private buildWaterways(data: MarkowaData, terrain: TerrainSystem): void {
-    const waterGeom = buildRibbonGeometry(data.waterways, terrain, 0.07, 7);
+    const waterGeom = buildRibbonGeometry(data.waterways, terrain, 0.07, 5, 12, 1, false, false);
     const { map, bumpMap } = buildWaterTextures();
 
     const waterMat = new THREE.MeshStandardMaterial({
@@ -879,25 +1019,31 @@ export class RoadsAndWaterSystem {
     });
 
     for (const br of crossings) {
-      this.bridgesList.push({ x: br.x, z: br.z, radius: Math.max(5.5, br.width * 0.65), lift: 0.61 });
-      const y = terrain.getHeightAt(br.x, br.z);
+      this.bridgesList.push({ x: br.x, z: br.z, radius: Math.max(5.5, br.width * 0.65), lift: 0.54 });
+      const sinA = Math.sin(br.angle);
+      const cosA = Math.cos(br.angle);
+      const span = 8.4;
+      const hStart = terrain.getHeightAt(br.x - sinA * (span * 0.5), br.z - cosA * (span * 0.5));
+      const hEnd = terrain.getHeightAt(br.x + sinA * (span * 0.5), br.z + cosA * (span * 0.5));
+      const y = Math.max(terrain.getHeightAt(br.x, br.z), (hStart + hEnd) * 0.5) + 0.08;
       const bg = new THREE.Group();
       bg.position.set(br.x, y, br.z);
+      bg.rotation.order = 'YXZ';
       bg.rotation.y = br.angle;
+      bg.rotation.x = -Math.atan2(hEnd - hStart, span);
 
-      const span = 8.4;
       const deck = new THREE.Mesh(new THREE.BoxGeometry(br.width, 0.45, span), deckMat);
-      deck.position.y = 0.38;
+      deck.position.y = 0.24;
       deck.castShadow = true;
       deck.receiveShadow = true;
       bg.add(deck);
 
       for (const zSide of [-1, 1]) {
         const abutment = new THREE.Mesh(
-          new THREE.BoxGeometry(br.width + 0.6, 1.4, 1.1),
+          new THREE.BoxGeometry(br.width + 0.6, 2.6, 1.1),
           stoneMat
         );
-        abutment.position.set(0, -0.1, zSide * (span * 0.5 - 0.35));
+        abutment.position.set(0, -0.8, zSide * (span * 0.5 - 0.35));
         abutment.castShadow = true;
         bg.add(abutment);
       }
@@ -905,13 +1051,13 @@ export class RoadsAndWaterSystem {
       for (const xSide of [-1, 1]) {
         const rx = xSide * (br.width * 0.5 - 0.15);
         const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, span), railMat);
-        topRail.position.set(rx, 1.45, 0);
+        topRail.position.set(rx, 1.32, 0);
         topRail.castShadow = true;
         bg.add(topRail);
 
         for (let pz = -span * 0.45; pz <= span * 0.45; pz += span * 0.3) {
           const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.95, 0.22), railMat);
-          post.position.set(rx, 1.0, pz);
+          post.position.set(rx, 0.87, pz);
           post.castShadow = true;
           bg.add(post);
         }
@@ -953,8 +1099,8 @@ export class RoadsAndWaterSystem {
 
     if (spots.length === 0) return;
 
-    const poleGeom = new THREE.CylinderGeometry(0.08, 0.11, 5.2, 8);
-    poleGeom.translate(0, 2.6, 0);
+    const poleGeom = new THREE.CylinderGeometry(0.08, 0.11, 5.65, 8);
+    poleGeom.translate(0, 2.375, 0);
     const bulbGeom = new THREE.SphereGeometry(0.24, 10, 8);
     bulbGeom.translate(0, 5.25, 0);
 
@@ -1053,8 +1199,8 @@ export class RoadsAndWaterSystem {
     if (poles.length === 0) return;
 
     const concreteParts: THREE.BufferGeometry[] = [];
-    const shaft = new THREE.CylinderGeometry(0.11, 0.17, poleHeight, 7);
-    shaft.translate(0, poleHeight * 0.5, 0);
+    const shaft = new THREE.CylinderGeometry(0.11, 0.17, poleHeight + 0.5, 7);
+    shaft.translate(0, (poleHeight - 0.5) * 0.5, 0);
     concreteParts.push(shaft);
     const crossarm = new THREE.BoxGeometry(1.9, 0.14, 0.14);
     crossarm.translate(0, poleHeight - 0.55, 0);

@@ -740,10 +740,19 @@ export class PlacesSystem {
     );
     g.add(pavZone);
 
-    // Zebra crosswalk flush with the road in front of school
-    const zebraY = terrain.getWalkableHeightAt(p.x, p.z - 12.5) + 0.04;
+    // Zebra crosswalk conforming to road surface in front of school
+    const zebraGeom = new THREE.PlaneGeometry(7.0, 3.2, 4, 2);
+    zebraGeom.rotateX(-Math.PI / 2);
+    zebraGeom.translate(0, 0, -12.5);
+    const zPos = zebraGeom.attributes.position as THREE.BufferAttribute;
+    for (let vi = 0; vi < zPos.count; vi++) {
+      const wx = p.x + zPos.getX(vi);
+      const wz = p.z + zPos.getZ(vi);
+      zPos.setY(vi, terrain.getWalkableHeightAt(wx, wz) + 0.03);
+    }
+    zebraGeom.computeVertexNormals();
     const zebra = new THREE.Mesh(
-      new THREE.PlaneGeometry(7.0, 3.2),
+      zebraGeom,
       new THREE.MeshBasicMaterial({
         map: makeCrosswalkTexture(),
         transparent: true,
@@ -752,8 +761,6 @@ export class PlacesSystem {
         polygonOffsetFactor: -6,
       })
     );
-    zebra.rotation.x = -Math.PI / 2;
-    zebra.position.set(0, zebraY, -12.5);
     g.add(zebra);
 
     this.group.add(g);
