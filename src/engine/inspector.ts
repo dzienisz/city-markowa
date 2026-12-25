@@ -1,29 +1,14 @@
 import * as THREE from 'three';
-import { BuildingData, LandmarkData, MarkowaData, PlaceData } from '../types';
-import { LocationResolver } from './locationResolver';
-import { pointInPolygon, TerrainSystem } from './terrain';
-
-export interface InspectedEntity {
-  kind: 'landmark' | 'place' | 'building';
-  id: string;
-  title: string;
-  subtitle: string;
-  hamlet: string;
-  categoryLabel: string;
-  worldX: number;
-  worldZ: number;
-  spawnX: number;
-  spawnZ: number;
-  heightMeters?: number;
-  areaM2?: number;
-  levels?: number;
-  roofLabel?: string;
-  isLod2?: boolean;
-  elevationMeters: number;
-  description?: string;
-  landmark?: LandmarkData;
-  place?: PlaceData;
-}
+import {
+  AddressAnchor,
+  BuildingData,
+  InspectedEntity,
+  LandmarkData,
+  MarkowaData,
+  PlaceData,
+} from '../types';
+import { LocationResolver } from './location';
+import { pointInPolygon, TerrainEngine } from './terrain';
 
 interface IndexedBuilding {
   b: BuildingData;
@@ -109,10 +94,14 @@ function polygonAreaAndCentroid(poly: [number, number][]): {
 export class BuildingInspector {
   public readonly selectionGroup = new THREE.Group();
   private readonly data: MarkowaData;
-  private readonly terrain: TerrainSystem;
+  private readonly terrain: TerrainEngine;
   private readonly locationResolver: LocationResolver;
-  private readonly cellSize = 40;
-  private readonly grid = new Map<string, IndexedBuilding[]>();
+
+  private readonly bldCellSize = 40;
+  private readonly bldGrid = new Map<string, IndexedBuilding[]>();
+  private readonly addrCellSize = 48;
+  private readonly addrGrid = new Map<string, AddressAnchor[]>();
+
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
   private activeOutline: THREE.LineLoop | null = null;
@@ -125,7 +114,7 @@ export class BuildingInspector {
 
   constructor(
     data: MarkowaData,
-    terrain: TerrainSystem,
+    terrain: TerrainEngine,
     locationResolver: LocationResolver
   ) {
     this.data = data;
@@ -146,52 +135,69 @@ export class BuildingInspector {
       }
       const { area, cx, cz } = polygonAreaAndCentroid(b.p);
       const item: IndexedBuilding = { b, cx, cz, area, minX, maxX, minZ, maxZ };
-      const x0 = Math.floor(minX / this.cellSize);
-      const x1 = Math.floor(maxX / this.cellSize);
-      const z0 = Math.floor(minZ / this.cellSize);
-      const z1 = Math.floor(maxZ / this.cellSize);
+      const x0 = Math.floor(minX / this.bldCellSize);
+      const x1 = Math.floor(maxX / this.bldCellSize);
+      const z0 = Math.floor(minZ / this.bldCellSize);
+      const z1 = Math.floor(maxZ / this.bldCellSize);
       for (let gx = x0; gx <= x1; gx++) {
         for (let gz = z0; gz <= z1; gz++) {
           const key = `${gx},${gz}`;
-          let arr = this.grid.get(key);
+          let arr = this.bldGrid.get(key);
           if (!arr) {
             arr = [];
-            this.grid.set(key, arr);
+            this.bldGrid.set(key, arr);
           }
           arr.push(item);
         }
       }
     }
+
+    for (const a of data.addresses ?? []) {
+      const key = `${Math.floor(a.x / this.addrCellSize)},${Math.floor(a.z / this.addrCellSize)}`;
+      let arr = this.addrGrid.get(key);
+      if (!arr) {
+        arr = [];
+        this.addrGrid.set(key, arr);
+      }
+      arr.push(a);
+    }
   }
 
-  private findNearestPrgAddress(x: number, z: number, maxDist = 28): string | null {
-    const addrs = this.data.addresses;
-    if (!addrs || addrs.length === 0) return null;
+  private findNearestPrgAddress(x: number, z: number, maxDist = 30): string | null {
+    const gx = Math.floor(x / this.addrCellSize);
+    const gz = Math.floor(z / this.addrCellSize);
+    const r = Math.ceil(maxDist / this.addrCellSize);
     let bestD2 = maxDist * maxDist;
     let bestNum: string | null = null;
-    for (let i = 0; i < addrs.length; i++) {
-      const a = addrs[i];
-      const dx = a.x - x;
-      const dz = a.z - z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestNum = a.num;
+
+    for (let ix = gx - r; ix <= gx + r; ix++) {
+      for (let iz = gz - r; iz <= gz + r; iz++) {
+        const list = this.addrGrid.get(`${ix},${iz}`);
+        if (!list) continue;
+        for (const a of list) {
+          const dx = a.x - x;
+          const dz = a.z - z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestNum = a.num;
+          }
+        }
       }
     }
     return bestNum ? `Markowa ${bestNum}` : null;
   }
 
   private findBuildingAt(x: number, z: number): IndexedBuilding | null {
-    const gx = Math.floor(x / this.cellSize);
-    const gz = Math.floor(z / this.cellSize);
+    const gx = Math.floor(x / this.bldCellSize);
+    const gz = Math.floor(z / this.bldCellSize);
     const seen = new Set<IndexedBuilding>();
     let bestCentroid: IndexedBuilding | null = null;
     let bestCentroidD2 = 11 * 11;
 
     for (let ix = gx - 1; ix <= gx + 1; ix++) {
       for (let iz = gz - 1; iz <= gz + 1; iz++) {
-        const list = this.grid.get(`${ix},${iz}`);
+        const list = this.bldGrid.get(`${ix},${iz}`);
         if (!list) continue;
         for (const item of list) {
           if (seen.has(item)) continue;
@@ -218,19 +224,27 @@ export class BuildingInspector {
   }
 
   private drawPolygonOutline(poly: [number, number][]): void {
-    this.clearOutline();
+    this.clearSelection();
     const pts: THREE.Vector3[] = [];
-    for (const [px, pz] of poly) {
-      pts.push(new THREE.Vector3(px, this.terrain.getHeightAt(px, pz) + 0.42, pz));
+    for (let i = 0; i < poly.length; i++) {
+      const [ax, az] = poly[i];
+      const [bx, bz] = poly[(i + 1) % poly.length];
+      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 3.2));
+      for (let s = 0; s < steps; s++) {
+        const px = ax + ((bx - ax) * s) / steps;
+        const pz = az + ((bz - az) * s) / steps;
+        pts.push(new THREE.Vector3(px, this.terrain.getHeightAt(px, pz) + 0.45, pz));
+      }
     }
     const geom = new THREE.BufferGeometry().setFromPoints(pts);
     this.activeOutline = new THREE.LineLoop(geom, this.outlineMat);
+    this.activeOutline.renderOrder = 5;
     this.selectionGroup.add(this.activeOutline);
   }
 
   private drawCircleOutline(cx: number, cz: number, radius: number): void {
     const pts: [number, number][] = [];
-    const segs = 32;
+    const segs = 36;
     for (let i = 0; i < segs; i++) {
       const a = (i / segs) * Math.PI * 2;
       pts.push([cx + Math.cos(a) * radius, cz + Math.sin(a) * radius]);
@@ -238,7 +252,7 @@ export class BuildingInspector {
     this.drawPolygonOutline(pts);
   }
 
-  private clearOutline(): void {
+  public clearSelection(): void {
     if (this.activeOutline) {
       this.activeOutline.geometry.dispose();
       this.selectionGroup.remove(this.activeOutline);
@@ -246,8 +260,53 @@ export class BuildingInspector {
     }
   }
 
-  public clearSelection(): void {
-    this.clearOutline();
+  private buildLandmarkEntity(lm: LandmarkData): InspectedEntity {
+    this.drawCircleOutline(lm.x, lm.z, 18);
+    const loc = this.locationResolver.resolve(lm.x, lm.z);
+    return {
+      kind: 'landmark',
+      id: lm.id,
+      title: lm.name,
+      subtitle: lm.era,
+      hamlet: loc.hamlet,
+      categoryLabel: lm.category,
+      worldX: lm.x,
+      worldZ: lm.z,
+      viewDist: 115,
+      spawnX: lm.x + lm.spawnOffset[0],
+      spawnZ: lm.z + lm.spawnOffset[1],
+      elevationMeters: Math.round(this.terrain.getAltitudeMeters(lm.x, lm.z)),
+      description: lm.shortDesc,
+      landmark: lm,
+    };
+  }
+
+  private buildPlaceEntity(pl: PlaceData): InspectedEntity {
+    this.drawCircleOutline(pl.x, pl.z, 11);
+    const catLabel =
+      pl.category === 'school'
+        ? 'Szkoła'
+        : pl.category === 'bakery'
+          ? 'Piekarnia'
+          : pl.category === 'shop'
+            ? 'Sklep'
+            : 'Usługi';
+    return {
+      kind: 'place',
+      id: pl.id,
+      title: pl.name,
+      subtitle: pl.address,
+      hamlet: pl.hamlet,
+      categoryLabel: catLabel,
+      worldX: pl.x,
+      worldZ: pl.z,
+      viewDist: 72,
+      spawnX: pl.x + pl.spawnOffset[0],
+      spawnZ: pl.z + pl.spawnOffset[1],
+      elevationMeters: Math.round(this.terrain.getAltitudeMeters(pl.x, pl.z)),
+      description: pl.desc,
+      place: pl,
+    };
   }
 
   public pick(
@@ -265,9 +324,26 @@ export class BuildingInspector {
       return null;
     }
 
-    const pt = hits[0].point;
+    const hit = hits[0];
+    const pt = hit.point;
 
-    // 1. Check major historic landmarks first (24m radius)
+    // Check explicit landmarkId / placeId metadata if present on clicked mesh chain
+    let obj: THREE.Object3D | null = hit.object;
+    while (obj) {
+      const lmId = obj.userData?.landmarkId as string | undefined;
+      if (lmId) {
+        const lm = this.data.landmarks.find((item) => item.id === lmId);
+        if (lm) return this.buildLandmarkEntity(lm);
+      }
+      const plId = obj.userData?.placeId as string | undefined;
+      if (plId) {
+        const pl = (this.data.places ?? []).find((item) => item.id === plId);
+        if (pl) return this.buildPlaceEntity(pl);
+      }
+      obj = obj.parent;
+    }
+
+    // 1. Check major historic landmarks (24m radius)
     let bestLm: LandmarkData | null = null;
     let bestLmDist = 24;
     for (const lm of this.data.landmarks) {
@@ -278,29 +354,13 @@ export class BuildingInspector {
       }
     }
     if (bestLm) {
-      this.drawCircleOutline(bestLm.x, bestLm.z, 18);
-      const loc = this.locationResolver.resolveLocation(bestLm.x, bestLm.z);
-      return {
-        kind: 'landmark',
-        id: bestLm.id,
-        title: bestLm.name,
-        subtitle: bestLm.era,
-        hamlet: loc.hamlet,
-        categoryLabel: bestLm.category,
-        worldX: bestLm.x,
-        worldZ: bestLm.z,
-        spawnX: bestLm.x + bestLm.spawnOffset[0],
-        spawnZ: bestLm.z + bestLm.spawnOffset[1],
-        elevationMeters: Math.round(this.terrain.getAltitudeMeters(bestLm.x, bestLm.z)),
-        description: bestLm.shortDesc,
-        landmark: bestLm,
-      };
+      return this.buildLandmarkEntity(bestLm);
     }
 
-    // 2. Check named places (schools, bakeries, shops, services) within 18m
+    // 2. Check named places (18m radius)
     let bestPlace: PlaceData | null = null;
     let bestPlaceDist = 18;
-    for (const pl of this.data.places || []) {
+    for (const pl of this.data.places ?? []) {
       const d = Math.hypot(pl.x - pt.x, pl.z - pt.z);
       if (d < bestPlaceDist) {
         bestPlaceDist = d;
@@ -308,30 +368,7 @@ export class BuildingInspector {
       }
     }
     if (bestPlace) {
-      this.drawCircleOutline(bestPlace.x, bestPlace.z, 11);
-      const catLabel =
-        bestPlace.category === 'school'
-          ? 'Szkoła'
-          : bestPlace.category === 'bakery'
-            ? 'Piekarnia'
-            : bestPlace.category === 'shop'
-              ? 'Sklep'
-              : 'Usługi';
-      return {
-        kind: 'place',
-        id: bestPlace.id,
-        title: bestPlace.name,
-        subtitle: bestPlace.address,
-        hamlet: bestPlace.hamlet,
-        categoryLabel: catLabel,
-        worldX: bestPlace.x,
-        worldZ: bestPlace.z,
-        spawnX: bestPlace.x + bestPlace.spawnOffset[0],
-        spawnZ: bestPlace.z + bestPlace.spawnOffset[1],
-        elevationMeters: Math.round(this.terrain.getAltitudeMeters(bestPlace.x, bestPlace.z)),
-        description: bestPlace.desc,
-        place: bestPlace,
-      };
+      return this.buildPlaceEntity(bestPlace);
     }
 
     // 3. Exact building footprint hit in Markowa
@@ -343,14 +380,15 @@ export class BuildingInspector {
 
     this.drawPolygonOutline(found.b.p);
     const prg = this.findNearestPrgAddress(found.cx, found.cz);
-    const loc = this.locationResolver.resolveLocation(found.cx, found.cz);
+    const loc = this.locationResolver.resolve(found.cx, found.cz);
     const typeLabel = BUILDING_TYPE_LABELS[found.b.t] || 'Budynek';
-    const roofBase = ROOF_SHAPE_LABELS[found.b.rf || 'gable'] || 'Skośny';
+    const roofKey = found.b.rf ?? 'gable';
+    const roofBase = ROOF_SHAPE_LABELS[roofKey] || 'Dwuspadowy';
     const roofLabel = found.b.lod2 === 1 ? `${roofBase} (LoD2 3D)` : roofBase;
-    const totalH = Math.round((found.b.h + (found.b.rh ?? 1.6)) * 10) / 10;
+    const roofRise = roofKey === 'flat' ? 0 : (found.b.rh ?? 1.6);
+    const totalH = Math.round((found.b.h + roofRise) * 10) / 10;
     const levels = found.b.lv ?? (found.b.h >= 6.2 ? 2 : 1);
 
-    // Spawn slightly outside longest edge so user looks nicely at the building
     const dx = found.cx - pt.x;
     const dz = found.cz - pt.z;
     const dLen = Math.hypot(dx, dz) || 1;
@@ -365,6 +403,7 @@ export class BuildingInspector {
       categoryLabel: found.b.lod2 === 1 ? 'GUGiK LoD2 3D' : 'Zabudowa Markowej',
       worldX: found.cx,
       worldZ: found.cz,
+      viewDist: Math.max(48, Math.sqrt(found.area) * 3.8),
       spawnX: found.cx - (dx / dLen) * spawnDist,
       spawnZ: found.cz - (dz / dLen) * spawnDist,
       heightMeters: totalH,

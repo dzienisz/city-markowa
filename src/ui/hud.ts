@@ -1,43 +1,40 @@
 import {
+  InspectedEntity,
   LandmarkData,
+  LocationPlaque,
   MarkowaData,
   PlaceCategory,
   PlaceData,
   TimeOfDay,
-  TravelMode,
+  ViewMode,
   WeatherType,
 } from '../types';
-import { LocationPlaque } from '../world/locationResolver';
-import { InspectedEntity } from '../world/buildingInspector';
-import { pointInPolygon } from '../world/terrain';
-import {
-  speakPolish,
-  stopPolishSpeech,
-  TourDefinition,
-} from '../world/tourSystem';
+import { pointInPolygon } from '../engine/terrain';
+import { speakPolish, stopPolishSpeech, TourDefinition } from './tours';
 
 export interface HudCallbacks {
   onEnterWorld: () => void;
+  onSelectMode: (mode: ViewMode) => void;
   onToggleCamera: () => boolean;
-  onCycleTimeOfDay: () => { mood: TimeOfDay; label: string };
-  onCycleWeather: () => { weather: WeatherType; label: string };
-  onSelectTravelMode: (mode: TravelMode) => void;
+  onCycleTime: () => { time: TimeOfDay; label: string; icon: string };
+  onCycleWeather: () => { weather: WeatherType; label: string; icon: string };
   onToggleMute: () => boolean;
-  onTeleportCoords: (x: number, z: number, targetX: number, targetZ: number) => void;
-  onSetWaypointCoords: (x: number | null, z: number | null) => void;
+  onFlyTo: (x: number, z: number, dist?: number, yaw?: number, pitch?: number) => void;
+  onWalkTo: (x: number, z: number, targetX: number, targetZ: number) => void;
+  onSetWaypoint: (x: number | null, z: number | null) => void;
   onModalStateChange: (isOpen: boolean) => void;
   onVirtualInput: (forward: number, right: number, ascend: number) => void;
   onStartTour: (tourId: string) => void;
-  onTourStopChange: (stopIndex: number) => void;
+  onTourStopChange: (stopIdx: number) => void;
   onStopTour: () => void;
-  onCycleQuality: () => void;
-  onClearSelection?: () => void;
+  onClearSelection: () => void;
 }
 
 const LANDMARK_PHOTOS: Record<string, { src: string; caption: string }> = {
   'muzeum-ulmow': {
     src: '/images/muzeum.webp',
-    caption: 'Muzeum Polaków Ratujących Żydów podczas II wojny światowej im. Rodziny Ulmów w Markowej (fot. Wikimedia Commons)',
+    caption:
+      'Muzeum Polaków Ratujących Żydów podczas II wojny światowej im. Rodziny Ulmów w Markowej (fot. Wikimedia Commons)',
   },
   'kosciol-sw-doroty': {
     src: '/images/kosciol.webp',
@@ -97,7 +94,7 @@ const TIMELINE_EVENTS = [
   },
 ];
 
-const STORAGE_KEY = 'markowa3d_discovered_v1';
+const STORAGE_KEY = 'markowa3d_discovered_v2';
 
 const CATEGORY_LABELS: Record<PlaceCategory, string> = {
   school: 'Szkoła',
@@ -114,21 +111,37 @@ const ZOOM_LEVELS = [
   { label: 'Blisko', span: 240 },
 ] as const;
 
+const MODE_LABELS: Record<ViewMode, string> = {
+  orbit: 'Widok z lotu [1]',
+  walk: 'Spacer [2]',
+  bike: 'Rower [3]',
+  car: 'Auto [4]',
+  fly: 'Lot [5]',
+};
+
 export class HudSystem {
+  private readonly root: HTMLElement;
   private readonly data: MarkowaData;
   private readonly callbacks: HudCallbacks;
   private readonly tours: TourDefinition[];
+  private readonly treeCountFormatted: string;
 
-  private readonly altitudeEl: HTMLElement;
-  private readonly speedEl: HTMLElement;
-  private readonly fpsEl: HTMLElement;
-  private readonly questEl: HTMLElement;
-  private readonly nearestEl: HTMLElement;
   private readonly plaqueHeaderEl: HTMLElement;
   private readonly plaqueRoadEl: HTMLElement;
   private readonly plaqueDetailEl: HTMLElement;
+  private readonly statusPillEl: HTMLElement;
+
   private readonly searchInputEl: HTMLInputElement;
   private readonly searchResultsEl: HTMLElement;
+
+  private readonly modeBtns: Record<ViewMode, HTMLButtonElement>;
+  private readonly cameraBtnEl: HTMLButtonElement;
+  private readonly timeBtnEl: HTMLButtonElement;
+  private readonly weatherBtnEl: HTMLButtonElement;
+  private readonly muteBtnEl: HTMLButtonElement;
+  private readonly guideBtnEl: HTMLButtonElement;
+  private readonly minimapToggleBtnEl: HTMLButtonElement;
+
   private readonly tourCardEl: HTMLElement;
   private readonly tourPhotoWrapEl: HTMLElement;
   private readonly tourPhotoEl: HTMLImageElement;
@@ -137,16 +150,13 @@ export class HudSystem {
   private readonly tourTitleEl: HTMLElement;
   private readonly tourTextEl: HTMLElement;
   private readonly tourSpeakBtn: HTMLButtonElement;
+
   private readonly promptEl: HTMLElement;
   private readonly promptTitleEl: HTMLElement;
   private readonly boundaryToastEl: HTMLElement;
   private readonly discoveryToastEl: HTMLElement;
   private readonly crosshairEl: HTMLElement;
-  private readonly compassTrackEl: HTMLElement;
-  private readonly cameraBtnEl: HTMLButtonElement;
-  private readonly timeBtnEl: HTMLButtonElement;
-  private readonly weatherBtnEl: HTMLButtonElement;
-  private readonly muteBtnEl: HTMLButtonElement;
+
   private readonly guideDrawerEl: HTMLElement;
   private readonly storyModalEl: HTMLElement;
   private readonly storyPhotoWrapEl: HTMLElement;
@@ -156,6 +166,7 @@ export class HudSystem {
   private readonly storyTitleEl: HTMLElement;
   private readonly storyBodyEl: HTMLElement;
   private readonly storyMetaEl: HTMLElement;
+
   private readonly inspectorCardEl: HTMLElement;
   private readonly inspectorBadgeEl: HTMLElement;
   private readonly inspectorTitleEl: HTMLElement;
@@ -163,8 +174,9 @@ export class HudSystem {
   private readonly inspectorHamletEl: HTMLElement;
   private readonly inspectorStatsEl: HTMLElement;
   private readonly inspectorDescEl: HTMLElement;
+  private readonly inspectorGoBtn: HTMLButtonElement;
   private readonly inspectorStoryBtn: HTMLButtonElement;
-  private inspectedEntity: InspectedEntity | null = null;
+
   private readonly minimapWrapEl: HTMLElement;
   private readonly minimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D;
@@ -173,17 +185,22 @@ export class HudSystem {
   private readonly minimapZoomLabelEl: HTMLElement;
   private readonly minimapTooltipEl: HTMLElement;
   private readonly minimapExpandBtn: HTMLElement;
-  private readonly modeBtns: Record<TravelMode, HTMLButtonElement>;
+  private readonly touchControlsEl: HTMLElement;
 
-  private zoomIndex = 0;
+  private currentMode: ViewMode = 'orbit';
+  private isFirstPerson = false;
+  private isMinimapVisible: boolean;
   private isMinimapExpanded = false;
+  private zoomIndex = 0;
   private lastMapCenterX = 0;
   private lastMapCenterZ = 0;
   private lastMapSpan = 7200;
   private lastMinimapBgKey = '';
-  private lastCompassYaw = NaN;
-  private lastCompassX = NaN;
-  private lastCompassZ = NaN;
+  private lastFps = 60;
+  private lastAlt = 228;
+  private lastSpeed = 0;
+
+  private inspectedEntity: InspectedEntity | null = null;
   private activeLandmark: LandmarkData | null = null;
   private waypointCoords: { id: string; x: number; z: number } | null = null;
   private placeFilter: PlaceCategory | 'all' = 'all';
@@ -202,12 +219,15 @@ export class HudSystem {
     root: HTMLElement,
     data: MarkowaData,
     callbacks: HudCallbacks,
-    tours: TourDefinition[] = [],
-    qualityLabel = 'Średnia'
+    tours: TourDefinition[],
+    treeCount: number
   ) {
+    this.root = root;
     this.data = data;
     this.callbacks = callbacks;
     this.tours = tours;
+    this.treeCountFormatted = treeCount.toLocaleString('pl-PL');
+    this.isMinimapVisible = typeof window !== 'undefined' ? window.innerWidth > 768 : true;
 
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -216,245 +236,258 @@ export class HudSystem {
         if (Array.isArray(arr)) arr.forEach((id) => this.discovered.add(String(id)));
       }
     } catch {
-      // ignore
+      // ignore storage issues
     }
 
-    const placesCount = (data.places || []).length;
+    const places = data.places || [];
+    const placesCount = places.length;
+    const schoolCount = places.filter((p) => p.category === 'school').length;
+    const bakeryCount = places.filter((p) => p.category === 'bakery').length;
+    const shopCount = places.filter((p) => p.category === 'shop').length;
+    const serviceCount = places.filter((p) => p.category === 'service').length;
 
     root.innerHTML = `
-      <div class="hud-top-left glass-panel hud-interactive">
-        <div class="hud-region-tag">MARKOWA • PODKARPACIE</div>
-        <div class="hud-title">Wieś Markowa 3D</div>
-        <div class="hud-meta-row">
-          <span class="hud-meta-pill" id="hud-altitude">243 m n.p.m.</span>
-          <span class="hud-meta-pill" id="hud-speed">0 km/h</span>
-          <span class="hud-meta-pill" id="hud-fps">-- FPS</span>
-          <span class="hud-meta-pill accent" id="hud-quest">Odkryto: 0/9</span>
+      <!-- Top-left: Brand + Search -->
+      <div class="oc-top-left hud-interactive">
+        <div class="oc-brand-pill oc-glass">
+          <span class="oc-brand-eyebrow">MARKOWA • PODKARPACIE</span>
+          <h1 class="oc-brand-title">Markowa 3D</h1>
         </div>
-        <div class="hud-nearest" id="hud-nearest">Centrum Markowej</div>
-      </div>
-
-      <div class="street-plaque" id="hud-street-plaque">
-        <div class="plaque-header" id="plaque-header">MARKOWA • FOLWARCZNE</div>
-        <div class="plaque-road" id="plaque-road">Droga Główna (DW 881)</div>
-        <div class="plaque-detail" id="plaque-detail">Markowa • 37-120</div>
-      </div>
-
-      <div class="hud-search hud-interactive" id="hud-search">
-        <input
-          type="text"
-          class="search-input"
-          id="search-input"
-          placeholder="🔍 Znajdź dom, szkołę, miejsce... [/]"
-          autocomplete="off"
-          aria-label="Wyszukaj adres lub miejsce w Markowej"
-        />
-        <div class="search-results" id="search-results" style="display:none;"></div>
-      </div>
-
-      <div class="tour-hud-card glass-panel hud-interactive" id="tour-hud-card" style="display:none;">
-        <div class="tour-card-photo-wrap" id="tour-photo-wrap" style="display:none;">
-          <img class="tour-card-photo" id="tour-photo" alt="" />
-        </div>
-        <div class="tour-card-meta">
-          <span class="era-badge" id="tour-step-badge">Przystanek 1/5</span>
-          <span class="tour-dist" id="tour-dist">— m</span>
-        </div>
-        <h4 id="tour-title"></h4>
-        <p id="tour-text"></p>
-        <div class="tour-card-actions">
-          <button class="mini-btn" id="tour-speak-btn" title="Włącz/wyłącz polskiego lektora">🔊 Lektor PL</button>
-          <button class="mini-btn" id="tour-go-btn">Idź tutaj</button>
-          <button class="mini-btn" id="tour-prev-btn" title="Poprzedni przystanek">◀</button>
-          <button class="mini-btn primary" id="tour-next-btn">Następny ▶</button>
-          <button class="mini-btn" id="tour-close-btn" title="Zakończ spacer">✕</button>
+        <div class="oc-search-wrap" id="hud-search">
+          <input
+            type="text"
+            class="oc-search-input oc-glass"
+            id="search-input"
+            placeholder="Szukaj adresu, zabytku, szkoły... [/]"
+            autocomplete="off"
+            aria-label="Szukaj adresu, zabytku lub szkoły w Markowej"
+          />
+          <div class="oc-search-results oc-glass-strong" id="search-results" style="display:none;"></div>
         </div>
       </div>
 
-      <div class="hud-compass glass-panel" aria-hidden="true">
-        <div class="compass-viewport">
-          <div class="compass-track" id="compass-track"></div>
-          <div class="compass-center-pin"></div>
+      <!-- Right Vertical Floating Toolbar (OpenCities Signature) -->
+      <nav class="oc-toolbar oc-glass hud-interactive" aria-label="Narzędzia widoku">
+        <button class="oc-tool-btn active" id="mode-orbit" data-tooltip="${MODE_LABELS.orbit}" aria-label="Widok z lotu">🗺️</button>
+        <button class="oc-tool-btn" id="mode-walk" data-tooltip="${MODE_LABELS.walk}" aria-label="Spacer">🚶</button>
+        <button class="oc-tool-btn" id="mode-bike" data-tooltip="${MODE_LABELS.bike}" aria-label="Rower">🚲</button>
+        <button class="oc-tool-btn" id="mode-car" data-tooltip="${MODE_LABELS.car}" aria-label="Auto">🚗</button>
+        <button class="oc-tool-btn" id="mode-fly" data-tooltip="${MODE_LABELS.fly}" aria-label="Lot">🕊️</button>
+        <div class="oc-tool-divider" aria-hidden="true"></div>
+        <button class="oc-tool-btn" id="btn-time" data-tooltip="Popołudnie [T]" aria-label="Zmień porę dnia">☀️</button>
+        <button class="oc-tool-btn" id="btn-weather" data-tooltip="Pogodnie [G]" aria-label="Zmień pogodę">🌤️</button>
+        <button class="oc-tool-btn" id="btn-camera" data-tooltip="Kamera 3. os. [V]" aria-label="Przełącz kamerę 1./3. osoby" style="display:none;">🎥</button>
+        <button class="oc-tool-btn" id="btn-mute" data-tooltip="Dźwięk włączony [N]" aria-label="Wycisz dźwięki">🔊</button>
+        <button class="oc-tool-btn" id="btn-guide" data-tooltip="Przewodnik [M]" aria-label="Otwórz przewodnik">📍</button>
+        <button class="oc-tool-btn${this.isMinimapVisible ? ' is-on' : ''}" id="btn-minimap-toggle" data-tooltip="Mapa [Tab]" aria-label="Pokaż lub ukryj minimapę">🧭</button>
+      </nav>
+
+      <!-- Bottom-left: Polish Enamel Location Plaque + Tiny Status Pill -->
+      <div class="oc-bottom-left">
+        <div class="oc-enamel-plaque" id="hud-street-plaque">
+          <div class="oc-plaque-header" id="plaque-header">MARKOWA • FOLWARCZNE</div>
+          <div class="oc-plaque-road" id="plaque-road">Droga Główna (DW 881)</div>
+          <div class="oc-plaque-detail" id="plaque-detail">Markowa • 37-120</div>
         </div>
+        <div class="oc-status-pill oc-glass" id="hud-status-pill">228 m n.p.m. • 60 FPS • ${this.treeCountFormatted} drzew</div>
       </div>
 
-      <div class="hud-top-center">
-        <div class="discovery-toast" id="hud-discovery-toast"></div>
-        <div class="boundary-toast" id="hud-boundary-toast">
-          Dotarłeś do granicy wsi Markowa — pozostajemy wyłącznie na jej terenie
+      <!-- Center Alerts & Landmark Proximity Prompt -->
+      <div class="oc-center-alerts">
+        <div class="oc-toast discovery" id="hud-discovery-toast"></div>
+        <div class="oc-toast boundary" id="hud-boundary-toast">
+          Dotarłeś do granicy wsi Markowa — pozostajemy na jej terenie
         </div>
-        <button class="prompt-pill hud-interactive" id="hud-prompt" style="display:none;">
-          <span class="key-kbd">E</span>
+        <button class="oc-prompt-pill oc-glass hud-interactive" id="hud-prompt" style="display:none;">
+          <span class="oc-kbd">E</span>
           <span id="hud-prompt-title">Poznaj historię miejsca</span>
         </button>
       </div>
 
-      <div class="hud-minimap-wrap glass-panel hud-interactive" id="minimap-wrap">
-        <canvas class="minimap-canvas" id="minimap-canvas" width="368" height="368" title="Kliknij, aby się przenieść • PPM: ustaw cel • Kółko: przybliż"></canvas>
-        <div class="minimap-tooltip" id="minimap-tooltip">Kliknij na mapę, aby się przenieść</div>
-        <div class="minimap-legend">
+      <!-- Active Audio-Guided Tour Floating Card -->
+      <section class="oc-tour-card oc-glass-strong hud-interactive" id="tour-hud-card" style="display:none;" aria-live="polite">
+        <div class="oc-tour-photo-wrap" id="tour-photo-wrap" style="display:none;">
+          <img class="oc-tour-photo" id="tour-photo" alt="" />
+        </div>
+        <div class="oc-tour-meta">
+          <span class="oc-badge" id="tour-step-badge">Przystanek 1/5</span>
+          <span class="oc-tour-dist" id="tour-dist">— m</span>
+        </div>
+        <h4 id="tour-title"></h4>
+        <p id="tour-text"></p>
+        <div class="oc-tour-actions">
+          <button class="oc-mini-btn" id="tour-speak-btn" title="Włącz lub wyłącz polskiego lektora">🔊 Lektor PL</button>
+          <button class="oc-mini-btn" id="tour-go-btn">Podejdź</button>
+          <button class="oc-mini-btn" id="tour-prev-btn" aria-label="Poprzedni przystanek">◀</button>
+          <button class="oc-mini-btn primary" id="tour-next-btn">Następny ▶</button>
+          <button class="oc-mini-btn" id="tour-close-btn" aria-label="Zakończ spacer">✕</button>
+        </div>
+      </section>
+
+      <!-- Bottom-right: Building Inspector Card (left of compact minimap) -->
+      <aside class="oc-inspector oc-glass-strong hud-interactive${this.isMinimapVisible ? ' with-minimap' : ''}" id="inspector-card" style="display:none;" aria-live="polite">
+        <div class="oc-inspector-top">
+          <span class="oc-badge" id="inspector-badge">Zabudowa Markowej</span>
+          <button class="oc-icon-close" id="inspector-close" aria-label="Zamknij kartę obiektu">✕</button>
+        </div>
+        <h3 class="oc-inspector-title" id="inspector-title">Markowa 1</h3>
+        <div class="oc-inspector-sub" id="inspector-subtitle">Budynek mieszkalny</div>
+        <div class="oc-inspector-hamlet" id="inspector-hamlet">Folwarczne</div>
+        <div class="oc-inspector-stats" id="inspector-stats"></div>
+        <p class="oc-inspector-desc" id="inspector-desc" style="display:none;"></p>
+        <div class="oc-inspector-actions">
+          <button class="oc-mini-btn primary" id="inspector-go-btn">Zbliż / Podejdź</button>
+          <button class="oc-mini-btn" id="inspector-story-btn" style="display:none;">Pełna historia</button>
+        </div>
+      </aside>
+
+      <!-- Bottom-right: Collapsible Interactive Minimap -->
+      <div class="oc-minimap oc-glass hud-interactive${this.isMinimapVisible ? '' : ' is-hidden'}" id="minimap-wrap">
+        <canvas class="oc-minimap-canvas" id="minimap-canvas" width="380" height="380" title="Kliknij = przenieś • PPM = cel • Kółko = przybliż"></canvas>
+        <div class="oc-minimap-tooltip" id="minimap-tooltip">Kliknij, aby się przenieść</div>
+        <div class="oc-minimap-legend">
           <span>🟡 Zabytki</span>
           <span>🔵 Szkoły</span>
-          <span>🟠 Sklepy / Piekarnie</span>
+          <span>🟠 Sklepy</span>
           <span>🟢 Usługi</span>
-          <span>• Klik = teleport • PPM = cel</span>
         </div>
-        <div class="minimap-footer">
-          <div class="minimap-zoom-controls">
-            <button class="minimap-zoom-btn" id="minimap-zoom-out" title="Oddal">−</button>
-            <button class="minimap-zoom-btn label" id="minimap-zoom-label" title="Zmień tryb przybliżenia">Cała wieś</button>
-            <button class="minimap-zoom-btn" id="minimap-zoom-in" title="Przybliż">+</button>
+        <div class="oc-minimap-footer">
+          <div class="oc-zoom-group">
+            <button class="oc-map-btn" id="minimap-zoom-out" aria-label="Oddal mapę">−</button>
+            <button class="oc-map-btn oc-zoom-label" id="minimap-zoom-label">Cała wieś</button>
+            <button class="oc-map-btn" id="minimap-zoom-in" aria-label="Przybliż mapę">+</button>
           </div>
-          <button class="minimap-zoom-btn" id="minimap-expand-btn" title="Powiększ / zmniejsz mapę [Tab]">⤢ Duża</button>
+          <button class="oc-map-btn" id="minimap-expand-btn" title="Powiększ mapę [Tab]">⤢ Duża</button>
         </div>
       </div>
 
-      <div class="crosshair" id="hud-crosshair"></div>
+      <!-- Crosshair (1st person only) -->
+      <div class="oc-crosshair" id="hud-crosshair"></div>
 
-      <div class="hud-bottom-left glass-panel">
-        <span class="ctrl-item"><strong>WASD</strong> ruch</span>
-        <span class="ctrl-item"><strong>Shift</strong> szybko</span>
-        <span class="ctrl-item"><strong>Spacja/C</strong> góra/dół</span>
-        <span class="ctrl-item"><strong>1/2/3/4</strong> pieszo/rower/UFO/auto</span>
-        <span class="ctrl-item"><strong>Mysz</strong> obrót</span>
-        <span class="ctrl-item"><strong>E</strong> historia</span>
-      </div>
-
-      <div class="hud-bottom-right hud-interactive">
-        <div class="mode-group glass-panel">
-          <button class="mode-btn active" id="mode-walk" title="Spacer pieszo [1]">🚶 1</button>
-          <button class="mode-btn" id="mode-bike" title="Rower [2]">🚲 2</button>
-          <button class="mode-btn" id="mode-drone" title="Statek UFO [3]">🛸 3</button>
-          <button class="mode-btn" id="mode-car" title="Samochód [4]">🚗 4</button>
-        </div>
-        <button class="hud-btn hud-btn-accent" id="btn-guide">📍 Przewodnik [M]</button>
-        <button class="hud-btn" id="btn-tour" title="Spacer z przewodnikiem i lektorem PL">🎧 Spacer</button>
-        <button class="hud-btn" id="btn-camera" title="Przełącz kamerę [V]">🎥 3. os. [V]</button>
-        <button class="hud-btn" id="btn-time" title="Zmień porę dnia [T]">☀️ Popołudnie [T]</button>
-        <button class="hud-btn" id="btn-weather" title="Zmień pogodę [G]">🌤️ Pogodnie [G]</button>
-        <button class="hud-btn" id="btn-quality" title="Przełącz jakość grafiki (przeładowuje stronę)">⚡ ${qualityLabel}</button>
-        <button class="hud-btn" id="btn-mute" title="Wycisz dźwięki [N]">🔊</button>
-      </div>
-
-      <aside class="guide-drawer hud-interactive" id="guide-drawer">
-        <div class="drawer-header">
-          <h2>Przewodnik po Markowej</h2>
-          <button class="close-btn" id="btn-close-guide" aria-label="Zamknij">✕</button>
-        </div>
-        <div class="drawer-tabs">
-          <button class="tab-btn active" id="tab-landmarks">Zabytki (9)</button>
-          <button class="tab-btn" id="tab-places">Usługi (${placesCount})</button>
-          <button class="tab-btn" id="tab-tours">🎧 Spacer</button>
-          <button class="tab-btn" id="tab-timeline">Oś czasu</button>
-        </div>
-        <div id="panel-landmarks" class="drawer-panel active">
-          <div class="history-intro">
-            <strong>Markowa</strong> (pow. łańcucki) — zał. w XIV w. Odwiedź 9 miejsc historycznych lub kliknij <strong>Ustaw cel</strong>, aby naprowadzić kompas i promień świetlny.
+      <!-- Slide-out Guide Drawer -->
+      <aside class="oc-drawer oc-glass-strong hud-interactive" id="guide-drawer" aria-label="Przewodnik po Markowej">
+        <div class="oc-drawer-header">
+          <div>
+            <span class="oc-brand-eyebrow">PRZEWODNIK</span>
+            <h2>Markowa</h2>
           </div>
-          <div class="landmark-list" id="landmark-list"></div>
+          <button class="oc-icon-close lg" id="btn-close-guide" aria-label="Zamknij przewodnik">✕</button>
         </div>
-        <div id="panel-places" class="drawer-panel">
-          <div class="filter-chips" id="place-filter-chips">
-            <button class="chip-btn active" data-cat="all">Wszystkie (${placesCount})</button>
-            <button class="chip-btn" data-cat="school">Szkoły (3)</button>
-            <button class="chip-btn" data-cat="bakery">Piekarnie (2)</button>
-            <button class="chip-btn" data-cat="shop">Sklepy</button>
-            <button class="chip-btn" data-cat="service">Usługi</button>
+        <div class="oc-tabs">
+          <button class="oc-tab active" id="tab-landmarks">Zabytki (${data.landmarks.length})</button>
+          <button class="oc-tab" id="tab-places">Miejsca (${placesCount})</button>
+          <button class="oc-tab" id="tab-tours">Spacery (${tours.length})</button>
+          <button class="oc-tab" id="tab-timeline">Oś czasu</button>
+        </div>
+        <div id="panel-landmarks" class="oc-drawer-panel active">
+          <div class="oc-drawer-intro">
+            Historyczne serce wsi <strong>Markowa</strong> (pow. łańcucki, zał. ok. 1384). Wybierz obiekt, aby się przenieść lub wyznaczyć cel.
           </div>
-          <div class="landmark-list" id="places-list"></div>
+          <div class="oc-scroll-list" id="landmark-list"></div>
         </div>
-        <div id="panel-tours" class="drawer-panel">
-          <div class="history-intro">
-            Wybierz gotowy szlak ze <strong>świecącą trasą na drodze</strong> i opcjonalnym polskim lektorem głosowym.
+        <div id="panel-places" class="oc-drawer-panel">
+          <div class="oc-chips" id="place-filter-chips">
+            <button class="oc-chip active" data-cat="all">Wszystkie (${placesCount})</button>
+            <button class="oc-chip" data-cat="school">Szkoły (${schoolCount})</button>
+            <button class="oc-chip" data-cat="bakery">Piekarnie (${bakeryCount})</button>
+            <button class="oc-chip" data-cat="shop">Sklepy (${shopCount})</button>
+            <button class="oc-chip" data-cat="service">Usługi (${serviceCount})</button>
           </div>
-          <div class="landmark-list" id="tours-list"></div>
+          <div class="oc-scroll-list" id="places-list"></div>
         </div>
-        <div id="panel-timeline" class="drawer-panel">
-          <div class="timeline-list" id="timeline-list"></div>
+        <div id="panel-tours" class="oc-drawer-panel">
+          <div class="oc-drawer-intro">
+            Autorskie szlaki ze <strong>złotą trasą w terenie</strong> i polskim lektorem głosowym.
+          </div>
+          <div class="oc-scroll-list" id="tours-list"></div>
+        </div>
+        <div id="panel-timeline" class="oc-drawer-panel">
+          <div class="oc-scroll-list" id="timeline-list"></div>
         </div>
       </aside>
 
-      <div class="touch-controls hud-interactive" id="touch-controls" aria-label="Sterowanie dotykowe">
-        <div class="touch-dpad">
-          <button class="touch-btn up" data-vkey="fwd" aria-label="Naprzód">▲</button>
-          <button class="touch-btn left" data-vkey="left" aria-label="W lewo">◀</button>
-          <button class="touch-btn right" data-vkey="right" aria-label="W prawo">▶</button>
-          <button class="touch-btn down" data-vkey="back" aria-label="Do tyłu">▼</button>
+      <!-- Mobile Touch D-pad (only visible on narrow screens when NOT in orbit mode) -->
+      <div class="oc-touch-controls hud-interactive" id="touch-controls" aria-label="Sterowanie dotykowe">
+        <div class="oc-dpad">
+          <button class="oc-touch-btn up" data-vkey="fwd" aria-label="Naprzód">▲</button>
+          <button class="oc-touch-btn left" data-vkey="left" aria-label="W lewo">◀</button>
+          <button class="oc-touch-btn right" data-vkey="right" aria-label="W prawo">▶</button>
+          <button class="oc-touch-btn down" data-vkey="back" aria-label="Do tyłu">▼</button>
         </div>
-        <div class="touch-vert">
-          <button class="touch-btn" data-vkey="up" aria-label="W górę">⬆</button>
-          <button class="touch-btn" data-vkey="down" aria-label="W dół">⬇</button>
-        </div>
-      </div>
-
-      <aside class="inspector-card glass-panel hud-interactive" id="inspector-card" style="display:none;" aria-live="polite">
-        <div class="inspector-top">
-          <span class="era-badge" id="inspector-badge">Zabudowa Markowej</span>
-          <button class="inspector-close" id="inspector-close" aria-label="Zamknij kartę budynku">✕</button>
-        </div>
-        <h3 class="inspector-title" id="inspector-title">Markowa 1</h3>
-        <div class="inspector-subtitle" id="inspector-subtitle">Dom mieszkalny</div>
-        <div class="inspector-hamlet" id="inspector-hamlet">Folwarczne (Centrum)</div>
-        <div class="inspector-stats" id="inspector-stats"></div>
-        <p class="inspector-desc" id="inspector-desc" style="display:none;"></p>
-        <div class="inspector-actions">
-          <button class="mini-btn primary" id="inspector-go-btn">Podejdź tutaj</button>
-          <button class="mini-btn" id="inspector-story-btn" style="display:none;">Pełna historia</button>
-        </div>
-      </aside>
-
-      <div class="story-modal-backdrop hud-interactive" id="story-modal">
-        <div class="story-modal">
-          <div class="story-photo-wrap" id="story-photo-wrap" style="display:none;">
-            <img class="story-photo" id="story-photo" alt="" loading="lazy" />
-            <div class="story-photo-caption" id="story-photo-caption"></div>
-          </div>
-          <span class="era-badge" id="story-era"></span>
-          <h2 id="story-title"></h2>
-          <p id="story-body"></p>
-          <div class="story-modal-footer">
-            <span id="story-meta"></span>
-            <button class="mini-btn primary" id="btn-close-story">Zamknij [Esc / E]</button>
-          </div>
+        <div class="oc-touch-vert">
+          <button class="oc-touch-btn" data-vkey="up" aria-label="W górę">⬆</button>
+          <button class="oc-touch-btn" data-vkey="down" aria-label="W dół">⬇</button>
         </div>
       </div>
 
-      <div class="welcome-overlay hud-interactive" id="welcome-overlay">
-        <div class="welcome-card">
-          <div class="hud-region-tag">WOJEWÓDZTWO PODKARPACKIE • POWIAT ŁAŃCUCKI</div>
-          <h1>Markowa w 3D</h1>
-          <p>
-            Interaktywna rekonstrukcja wsi <strong>Markowa</strong> z ortofotomapą Geoportalu, rzeźbą terenu, zabytkami, <strong>3 szkołami, piekarniami, sklepami i punktami usługowymi</strong> oraz tabliczką aktualnej części wsi i drogi.
-          </p>
-          <div class="welcome-stats">
-            <div class="stat-box">
-              <strong>${data.meta.stats.buildings.toLocaleString('pl-PL')}</strong>
-              <span>budynków</span>
+      <!-- Story Modal -->
+      <div class="oc-modal-backdrop hud-interactive" id="story-modal" role="dialog" aria-modal="true" aria-labelledby="story-title">
+        <div class="oc-modal oc-glass-strong">
+          <div class="oc-modal-photo-wrap" id="story-photo-wrap" style="display:none;">
+            <img class="oc-modal-photo" id="story-photo" alt="" loading="lazy" />
+            <div class="oc-modal-caption" id="story-photo-caption"></div>
+          </div>
+          <div class="oc-modal-body">
+            <span class="oc-badge" id="story-era"></span>
+            <h2 id="story-title"></h2>
+            <p id="story-body"></p>
+            <div class="oc-modal-footer">
+              <span id="story-meta"></span>
+              <button class="oc-mini-btn primary" id="btn-close-story">Zamknij [Esc]</button>
             </div>
-            <div class="stat-box">
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtle Welcome Overlay over Live 3D Aerial Village -->
+      <div class="oc-welcome hud-interactive" id="welcome-overlay">
+        <div class="oc-welcome-card oc-glass">
+          <span class="oc-brand-eyebrow">WOJEWÓDZTWO PODKARPACKIE • POWIAT ŁAŃCUCKI</span>
+          <h1>Markowa 3D</h1>
+          <p>
+            Interaktywna makieta wsi <strong>Markowa</strong> zbudowana z ortofotomapy 2024 i danych 3D Geoportalu oraz modeli budynków LoD2 — z zabytkami, szkołami i audio-przewodnikiem.
+          </p>
+          <div class="oc-welcome-stats">
+            <div class="oc-stat-cell">
+              <strong>${data.meta.stats.buildings.toLocaleString('pl-PL')}</strong>
+              <span>budynków 3D</span>
+            </div>
+            <div class="oc-stat-cell">
               <strong>${placesCount}</strong>
               <span>szkół i usług</span>
             </div>
-            <div class="stat-box">
-              <strong>${data.meta.stats.trees.toLocaleString('pl-PL')}</strong>
-              <span>drzew i sadów</span>
+            <div class="oc-stat-cell">
+              <strong>${this.treeCountFormatted}</strong>
+              <span>drzew</span>
             </div>
           </div>
-          <button class="enter-btn" id="btn-enter-world">Wejdź do Markowej i zacznij zwiedzanie</button>
+          <button class="oc-enter-btn" id="btn-enter-world">Zwiedzaj Markową</button>
         </div>
       </div>
     `;
 
-    this.altitudeEl = root.querySelector('#hud-altitude')!;
-    this.speedEl = root.querySelector('#hud-speed')!;
-    this.fpsEl = root.querySelector('#hud-fps')!;
-    this.questEl = root.querySelector('#hud-quest')!;
-    this.nearestEl = root.querySelector('#hud-nearest')!;
     this.plaqueHeaderEl = root.querySelector('#plaque-header')!;
     this.plaqueRoadEl = root.querySelector('#plaque-road')!;
     this.plaqueDetailEl = root.querySelector('#plaque-detail')!;
+    this.statusPillEl = root.querySelector('#hud-status-pill')!;
+
     this.searchInputEl = root.querySelector('#search-input')!;
     this.searchResultsEl = root.querySelector('#search-results')!;
+
+    this.modeBtns = {
+      orbit: root.querySelector('#mode-orbit')!,
+      walk: root.querySelector('#mode-walk')!,
+      bike: root.querySelector('#mode-bike')!,
+      car: root.querySelector('#mode-car')!,
+      fly: root.querySelector('#mode-fly')!,
+    };
+    this.cameraBtnEl = root.querySelector('#btn-camera')!;
+    this.timeBtnEl = root.querySelector('#btn-time')!;
+    this.weatherBtnEl = root.querySelector('#btn-weather')!;
+    this.muteBtnEl = root.querySelector('#btn-mute')!;
+    this.guideBtnEl = root.querySelector('#btn-guide')!;
+    this.minimapToggleBtnEl = root.querySelector('#btn-minimap-toggle')!;
+
     this.tourCardEl = root.querySelector('#tour-hud-card')!;
     this.tourPhotoWrapEl = root.querySelector('#tour-photo-wrap')!;
     this.tourPhotoEl = root.querySelector('#tour-photo')!;
@@ -463,16 +496,13 @@ export class HudSystem {
     this.tourTitleEl = root.querySelector('#tour-title')!;
     this.tourTextEl = root.querySelector('#tour-text')!;
     this.tourSpeakBtn = root.querySelector('#tour-speak-btn')!;
+
     this.promptEl = root.querySelector('#hud-prompt')!;
     this.promptTitleEl = root.querySelector('#hud-prompt-title')!;
     this.boundaryToastEl = root.querySelector('#hud-boundary-toast')!;
     this.discoveryToastEl = root.querySelector('#hud-discovery-toast')!;
     this.crosshairEl = root.querySelector('#hud-crosshair')!;
-    this.compassTrackEl = root.querySelector('#compass-track')!;
-    this.cameraBtnEl = root.querySelector('#btn-camera')!;
-    this.timeBtnEl = root.querySelector('#btn-time')!;
-    this.weatherBtnEl = root.querySelector('#btn-weather')!;
-    this.muteBtnEl = root.querySelector('#btn-mute')!;
+
     this.guideDrawerEl = root.querySelector('#guide-drawer')!;
     this.storyModalEl = root.querySelector('#story-modal')!;
     this.storyPhotoWrapEl = root.querySelector('#story-photo-wrap')!;
@@ -482,6 +512,7 @@ export class HudSystem {
     this.storyTitleEl = root.querySelector('#story-title')!;
     this.storyBodyEl = root.querySelector('#story-body')!;
     this.storyMetaEl = root.querySelector('#story-meta')!;
+
     this.inspectorCardEl = root.querySelector('#inspector-card')!;
     this.inspectorBadgeEl = root.querySelector('#inspector-badge')!;
     this.inspectorTitleEl = root.querySelector('#inspector-title')!;
@@ -489,7 +520,9 @@ export class HudSystem {
     this.inspectorHamletEl = root.querySelector('#inspector-hamlet')!;
     this.inspectorStatsEl = root.querySelector('#inspector-stats')!;
     this.inspectorDescEl = root.querySelector('#inspector-desc')!;
+    this.inspectorGoBtn = root.querySelector('#inspector-go-btn')!;
     this.inspectorStoryBtn = root.querySelector('#inspector-story-btn')!;
+
     this.minimapWrapEl = root.querySelector('#minimap-wrap')!;
     this.minimapCanvas = root.querySelector('#minimap-canvas')!;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
@@ -500,44 +533,283 @@ export class HudSystem {
     this.minimapZoomLabelEl = root.querySelector('#minimap-zoom-label')!;
     this.minimapTooltipEl = root.querySelector('#minimap-tooltip')!;
     this.minimapExpandBtn = root.querySelector('#minimap-expand-btn')!;
-    this.modeBtns = {
-      walk: root.querySelector('#mode-walk')!,
-      bike: root.querySelector('#mode-bike')!,
-      drone: root.querySelector('#mode-drone')!,
-      car: root.querySelector('#mode-car')!,
-    };
+    this.touchControlsEl = root.querySelector('#touch-controls')!;
 
     this.populateGuideList();
     this.populatePlacesList();
     this.populateToursList();
     this.populateTimeline();
-    this.updateQuestBadge();
     this.bindEvents(root);
   }
 
-  private populateToursList(): void {
-    const listEl = document.getElementById('tours-list');
-    if (!listEl) return;
-    listEl.innerHTML = '';
-    for (const tour of this.tours) {
-      const card = document.createElement('div');
-      card.className = 'landmark-card tour-list-card';
-      card.innerHTML = `
-        <div class="landmark-card-top">
-          <h3>🎧 ${tour.name}</h3>
-          <span class="era-badge">${tour.stops.length} pkt</span>
-        </div>
-        <p>${tour.subtitle}</p>
-        <div class="landmark-actions">
-          <button class="mini-btn primary" data-start-tour="${tour.id}">Rozpocznij spacer</button>
-        </div>
-      `;
-      card.querySelector(`[data-start-tour="${tour.id}"]`)!.addEventListener('click', () => {
-        this.startTour(tour);
-        this.toggleGuide(false);
-      });
-      listEl.appendChild(card);
+  public updateFps(fps: number): void {
+    this.lastFps = Math.round(fps);
+    this.refreshStatusPill();
+  }
+
+  public setActiveMode(mode: ViewMode): void {
+    this.currentMode = mode;
+    (Object.keys(this.modeBtns) as ViewMode[]).forEach((m) => {
+      this.modeBtns[m].classList.toggle('active', m === mode);
+    });
+    const isOrbit = mode === 'orbit';
+    this.cameraBtnEl.style.display = isOrbit ? 'none' : 'flex';
+    this.touchControlsEl.classList.toggle('in-active-mode', !isOrbit);
+    this.crosshairEl.classList.toggle('visible', !isOrbit && this.isFirstPerson);
+    this.inspectorGoBtn.textContent = isOrbit ? 'Zbliż' : 'Podejdź tutaj';
+    this.refreshStatusPill();
+  }
+
+  public showInspectedEntity(entity: InspectedEntity): void {
+    this.inspectedEntity = entity;
+    this.inspectorBadgeEl.textContent = entity.isLod2
+      ? `${entity.categoryLabel} • LoD2 3D`
+      : entity.categoryLabel;
+    this.inspectorTitleEl.textContent = entity.title;
+    this.inspectorSubtitleEl.textContent = entity.subtitle;
+    this.inspectorHamletEl.textContent = `Część wsi: ${entity.hamlet}`;
+
+    const stats: { label: string; value: string }[] = [];
+    if (entity.heightMeters !== undefined) {
+      stats.push({ label: 'Wysokość', value: `${entity.heightMeters.toFixed(1)} m` });
     }
+    if (entity.areaM2 !== undefined) {
+      stats.push({ label: 'Powierzchnia', value: `${Math.round(entity.areaM2)} m²` });
+    }
+    if (entity.roofLabel) {
+      const roofVal = entity.isLod2 ? `${entity.roofLabel} (LoD2 3D)` : entity.roofLabel;
+      stats.push({ label: 'Dach', value: roofVal });
+    } else if (entity.levels !== undefined) {
+      stats.push({ label: 'Kondygnacje', value: String(entity.levels) });
+    }
+    stats.push({ label: 'Teren', value: `${Math.round(entity.elevationMeters)} m n.p.m.` });
+
+    this.inspectorStatsEl.innerHTML = stats
+      .map(
+        (s) =>
+          `<div class="oc-insp-stat"><span>${s.label}</span><strong>${s.value}</strong></div>`
+      )
+      .join('');
+
+    if (entity.description) {
+      this.inspectorDescEl.textContent = entity.description;
+      this.inspectorDescEl.style.display = 'block';
+    } else {
+      this.inspectorDescEl.style.display = 'none';
+    }
+
+    this.inspectorGoBtn.textContent = this.currentMode === 'orbit' ? 'Zbliż' : 'Podejdź tutaj';
+    this.inspectorStoryBtn.style.display = entity.landmark ? 'inline-flex' : 'none';
+    this.inspectorCardEl.style.display = 'block';
+  }
+
+  public hideInspectedEntity(): void {
+    this.inspectedEntity = null;
+    this.inspectorCardEl.style.display = 'none';
+  }
+
+  public showBoundaryWarning(): void {
+    this.boundaryToastEl.classList.add('visible');
+    if (this.boundaryToastTimer !== null) {
+      window.clearTimeout(this.boundaryToastTimer);
+    }
+    this.boundaryToastTimer = window.setTimeout(() => {
+      this.boundaryToastEl.classList.remove('visible');
+    }, 2800);
+  }
+
+  public update(
+    px: number,
+    pz: number,
+    yaw: number,
+    altMeters: number,
+    speedKmh: number,
+    plaque: LocationPlaque,
+    refreshText: boolean
+  ): void {
+    if (refreshText) {
+      this.lastAlt = Math.round(altMeters);
+      this.lastSpeed = Math.round(speedKmh);
+      this.refreshStatusPill();
+
+      this.plaqueHeaderEl.textContent = `MARKOWA • ${plaque.hamlet.toUpperCase()}`;
+      this.plaqueRoadEl.textContent = plaque.roadTitle;
+      this.plaqueDetailEl.textContent = plaque.detailLine;
+
+      let nearest: LandmarkData | null = null;
+      let nearestDist = Infinity;
+      for (const lm of this.data.landmarks) {
+        const sx = lm.x + lm.spawnOffset[0] * 0.55;
+        const sz = lm.z + lm.spawnOffset[1] * 0.55;
+        const d = Math.min(Math.hypot(px - lm.x, pz - lm.z), Math.hypot(px - sx, pz - sz));
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearest = lm;
+        }
+      }
+
+      if (nearest && nearestDist <= 22) {
+        this.markDiscovered(nearest);
+        this.activeLandmark = nearest;
+        this.promptTitleEl.textContent = `Poznaj historię: ${nearest.name}`;
+        this.promptEl.style.display = 'inline-flex';
+      } else {
+        this.activeLandmark = null;
+        this.promptEl.style.display = 'none';
+      }
+
+      if (
+        this.waypointCoords &&
+        Math.hypot(px - this.waypointCoords.x, pz - this.waypointCoords.z) <= 20
+      ) {
+        this.waypointCoords = null;
+        this.callbacks.onSetWaypoint(null, null);
+        this.populateGuideList();
+        this.populatePlacesList();
+      }
+
+      if (this.activeTour) {
+        const st = this.activeTour.stops[this.activeTourStopIdx];
+        const dist = Math.hypot(px - st.x, pz - st.z);
+        this.tourDistEl.textContent = `${Math.round(dist)} m`;
+        if (dist <= 22 && !this.tourStopAnnounced) {
+          this.tourStopAnnounced = true;
+          this.showDiscoveryToast(`Przystanek ${this.activeTourStopIdx + 1}: ${st.title}`);
+          if (this.tourNarratorOn) {
+            speakPolish(`${st.title}. ${st.narration}`);
+          }
+        }
+      }
+    }
+
+    if (this.isMinimapVisible) {
+      this.drawMinimap(px, pz, yaw);
+    }
+  }
+
+  private refreshStatusPill(): void {
+    const speedPart =
+      this.currentMode !== 'orbit' && this.lastSpeed > 0 ? ` • ${this.lastSpeed} km/h` : '';
+    this.statusPillEl.textContent = `${this.lastAlt} m n.p.m.${speedPart} • ${this.lastFps} FPS • ${this.treeCountFormatted} drzew`;
+  }
+
+  private navigateTo(
+    x: number,
+    z: number,
+    spawnOffset: [number, number],
+    orbitDist = 72
+  ): void {
+    if (this.currentMode === 'orbit') {
+      this.callbacks.onFlyTo(x, z, orbitDist);
+    } else {
+      this.callbacks.onWalkTo(x + spawnOffset[0], z + spawnOffset[1], x, z);
+    }
+  }
+
+  private selectMode(mode: ViewMode): void {
+    this.setActiveMode(mode);
+    this.callbacks.onSelectMode(mode);
+  }
+
+  private saveDiscovered(): void {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify([...this.discovered]));
+    } catch {
+      // ignore
+    }
+  }
+
+  private showDiscoveryToast(message: string): void {
+    this.discoveryToastEl.textContent = message;
+    this.discoveryToastEl.classList.add('visible');
+    if (this.discoveryToastTimer !== null) {
+      window.clearTimeout(this.discoveryToastTimer);
+    }
+    this.discoveryToastTimer = window.setTimeout(() => {
+      this.discoveryToastEl.classList.remove('visible');
+    }, 3200);
+  }
+
+  private markDiscovered(lm: LandmarkData): void {
+    if (this.discovered.has(lm.id)) return;
+    this.discovered.add(lm.id);
+    this.saveDiscovered();
+    this.populateGuideList();
+    this.showDiscoveryToast(
+      `Odkryto: ${lm.name} (${this.discovered.size}/${this.data.landmarks.length})`
+    );
+  }
+
+  private setMinimapVisible(visible: boolean): void {
+    this.isMinimapVisible = visible;
+    if (!visible && this.isMinimapExpanded) {
+      this.isMinimapExpanded = false;
+      this.minimapWrapEl.classList.remove('expanded');
+      this.minimapExpandBtn.textContent = '⤢ Duża';
+      this.minimapCanvas.width = 380;
+      this.minimapCanvas.height = 380;
+    }
+    this.minimapWrapEl.classList.toggle('is-hidden', !visible);
+    this.minimapToggleBtnEl.classList.toggle('is-on', visible);
+    this.inspectorCardEl.classList.toggle('with-minimap', visible);
+    this.callbacks.onModalStateChange(
+      this.isGuideOpen || this.isStoryOpen || this.isMinimapExpanded
+    );
+  }
+
+  private toggleMinimapExpanded(force?: boolean): void {
+    if (!this.isMinimapVisible) this.setMinimapVisible(true);
+    this.isMinimapExpanded = force !== undefined ? force : !this.isMinimapExpanded;
+    this.minimapWrapEl.classList.toggle('expanded', this.isMinimapExpanded);
+    this.minimapExpandBtn.textContent = this.isMinimapExpanded ? '⤡ Mała' : '⤢ Duża';
+    const targetRes = this.isMinimapExpanded ? 1000 : 380;
+    if (this.minimapCanvas.width !== targetRes) {
+      this.minimapCanvas.width = targetRes;
+      this.minimapCanvas.height = targetRes;
+    }
+    this.lastMinimapBgKey = '';
+    this.callbacks.onModalStateChange(
+      this.isGuideOpen || this.isStoryOpen || this.isMinimapExpanded
+    );
+  }
+
+  private toggleGuide(force?: boolean): void {
+    this.isGuideOpen = force !== undefined ? force : !this.isGuideOpen;
+    if (this.isGuideOpen && this.isMinimapExpanded) {
+      this.toggleMinimapExpanded(false);
+    }
+    this.guideDrawerEl.classList.toggle('open', this.isGuideOpen);
+    this.guideBtnEl.classList.toggle('is-on', this.isGuideOpen);
+    this.callbacks.onModalStateChange(
+      this.isGuideOpen || this.isStoryOpen || this.isMinimapExpanded
+    );
+  }
+
+  private openStory(lm: LandmarkData): void {
+    this.markDiscovered(lm);
+    this.isStoryOpen = true;
+    const photo = LANDMARK_PHOTOS[lm.id];
+    if (photo) {
+      this.storyPhotoEl.src = photo.src;
+      this.storyPhotoEl.alt = lm.name;
+      this.storyPhotoCaptionEl.textContent = photo.caption;
+      this.storyPhotoWrapEl.style.display = 'block';
+    } else {
+      this.storyPhotoWrapEl.style.display = 'none';
+      this.storyPhotoEl.removeAttribute('src');
+    }
+    this.storyEraEl.textContent = lm.era;
+    this.storyTitleEl.textContent = lm.name;
+    this.storyBodyEl.textContent = lm.fullHistory;
+    this.storyMetaEl.textContent = `Markowa • ${lm.category}`;
+    this.storyModalEl.classList.add('open');
+    this.callbacks.onModalStateChange(true);
+  }
+
+  private closeStory(): void {
+    this.isStoryOpen = false;
+    this.storyModalEl.classList.remove('open');
+    this.callbacks.onModalStateChange(this.isGuideOpen || this.isMinimapExpanded);
   }
 
   private startTour(tour: TourDefinition): void {
@@ -547,7 +819,7 @@ export class HudSystem {
     this.callbacks.onStartTour(tour.id);
     this.renderActiveTourStop();
     const s = tour.stops[0];
-    this.callbacks.onTeleportCoords(s.x + s.spawnOffset[0], s.z + s.spawnOffset[1], s.x, s.z);
+    this.navigateTo(s.x, s.z, s.spawnOffset, 88);
   }
 
   private renderActiveTourStop(): void {
@@ -557,7 +829,7 @@ export class HudSystem {
     }
     const stop = this.activeTour.stops[this.activeTourStopIdx];
     this.tourCardEl.style.display = 'flex';
-    this.tourStepEl.textContent = `${this.activeTour.name} • ${this.activeTourStopIdx + 1}/${this.activeTour.stops.length}`;
+    this.tourStepEl.textContent = `${this.activeTourStopIdx + 1}/${this.activeTour.stops.length} • ${this.activeTour.name.split(' — ')[0]}`;
     this.tourTitleEl.textContent = stop.title;
     this.tourTextEl.textContent = stop.narration;
     if (stop.photo) {
@@ -580,6 +852,138 @@ export class HudSystem {
     stopPolishSpeech();
     this.tourCardEl.style.display = 'none';
     this.callbacks.onStopTour();
+  }
+
+  private populateGuideList(): void {
+    const listEl = this.root.querySelector('#landmark-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    for (const lm of this.data.landmarks) {
+      const isFound = this.discovered.has(lm.id);
+      const isTarget = this.waypointCoords?.id === lm.id;
+      const card = document.createElement('div');
+      card.className = `oc-list-card${isFound ? ' discovered' : ''}`;
+      card.innerHTML = `
+        <div class="oc-list-card-top">
+          <h3>${isFound ? '✓ ' : ''}${lm.name}</h3>
+          <span class="oc-badge">${lm.era}</span>
+        </div>
+        <p>${lm.shortDesc}</p>
+        <div class="oc-list-actions">
+          <button class="oc-mini-btn primary" data-go="${lm.id}">Zobacz</button>
+          <button class="oc-mini-btn" data-target="${lm.id}">${isTarget ? 'Usuń cel' : 'Wyznacz cel'}</button>
+          <button class="oc-mini-btn" data-read="${lm.id}">Historia</button>
+        </div>
+      `;
+      card.querySelector(`[data-go="${lm.id}"]`)!.addEventListener('click', () => {
+        this.navigateTo(lm.x, lm.z, lm.spawnOffset, 68);
+        this.markDiscovered(lm);
+        this.toggleGuide(false);
+      });
+      card.querySelector(`[data-target="${lm.id}"]`)!.addEventListener('click', () => {
+        if (this.waypointCoords?.id === lm.id) {
+          this.waypointCoords = null;
+          this.callbacks.onSetWaypoint(null, null);
+        } else {
+          this.waypointCoords = { id: lm.id, x: lm.x, z: lm.z };
+          this.callbacks.onSetWaypoint(lm.x, lm.z);
+        }
+        this.populateGuideList();
+        this.populatePlacesList();
+        this.lastMinimapBgKey = '';
+      });
+      card.querySelector(`[data-read="${lm.id}"]`)!.addEventListener('click', () => {
+        this.openStory(lm);
+      });
+      listEl.appendChild(card);
+    }
+  }
+
+  private populatePlacesList(): void {
+    const listEl = this.root.querySelector('#places-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    const filtered = (this.data.places || []).filter(
+      (p: PlaceData) => this.placeFilter === 'all' || p.category === this.placeFilter
+    );
+
+    for (const p of filtered) {
+      const isTarget = this.waypointCoords?.id === p.id;
+      const card = document.createElement('div');
+      card.className = 'oc-list-card';
+      card.innerHTML = `
+        <div class="oc-list-card-top">
+          <h3>${p.name}</h3>
+          <span class="oc-badge">${CATEGORY_LABELS[p.category]}</span>
+        </div>
+        <p><strong>${p.address}</strong> • ${p.hamlet} — ${p.desc}</p>
+        <div class="oc-list-actions">
+          <button class="oc-mini-btn primary" data-pgo="${p.id}">Zobacz</button>
+          <button class="oc-mini-btn" data-ptarget="${p.id}">${isTarget ? 'Usuń cel' : 'Wyznacz cel'}</button>
+        </div>
+      `;
+      card.querySelector(`[data-pgo="${p.id}"]`)!.addEventListener('click', () => {
+        this.navigateTo(p.x, p.z, p.spawnOffset, 60);
+        this.toggleGuide(false);
+      });
+      card.querySelector(`[data-ptarget="${p.id}"]`)!.addEventListener('click', () => {
+        if (this.waypointCoords?.id === p.id) {
+          this.waypointCoords = null;
+          this.callbacks.onSetWaypoint(null, null);
+        } else {
+          this.waypointCoords = { id: p.id, x: p.x, z: p.z };
+          this.callbacks.onSetWaypoint(p.x, p.z);
+        }
+        this.populateGuideList();
+        this.populatePlacesList();
+        this.lastMinimapBgKey = '';
+      });
+      listEl.appendChild(card);
+    }
+  }
+
+  private populateToursList(): void {
+    const listEl = this.root.querySelector('#tours-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    for (const tour of this.tours) {
+      const card = document.createElement('div');
+      card.className = 'oc-list-card';
+      card.innerHTML = `
+        <div class="oc-list-card-top">
+          <h3>${tour.name}</h3>
+          <span class="oc-badge">${tour.stops.length} pkt</span>
+        </div>
+        <p>${tour.subtitle}</p>
+        <div class="oc-list-actions">
+          <button class="oc-mini-btn primary" data-start-tour="${tour.id}">Rozpocznij spacer</button>
+        </div>
+      `;
+      card.querySelector(`[data-start-tour="${tour.id}"]`)!.addEventListener('click', () => {
+        this.startTour(tour);
+        this.toggleGuide(false);
+      });
+      listEl.appendChild(card);
+    }
+  }
+
+  private populateTimeline(): void {
+    const tlEl = this.root.querySelector('#timeline-list');
+    if (!tlEl) return;
+    tlEl.innerHTML = '';
+    for (const ev of TIMELINE_EVENTS) {
+      const item = document.createElement('div');
+      item.className = 'oc-timeline-item';
+      item.innerHTML = `
+        <div class="oc-timeline-year">${ev.year}</div>
+        <div class="oc-timeline-content">
+          <h4>${ev.title}</h4>
+          <p>${ev.text}</p>
+        </div>
+      `;
+      tlEl.appendChild(item);
+    }
   }
 
   private bindSearchEvents(): void {
@@ -613,7 +1017,7 @@ export class HudSystem {
             x: lm.x,
             z: lm.z,
             spawnOffset: lm.spawnOffset,
-            score: lm.name.toLowerCase().startsWith(q) ? 90 : 70,
+            score: lm.name.toLowerCase().startsWith(q) ? 92 : 72,
             lm,
           });
         }
@@ -628,7 +1032,7 @@ export class HudSystem {
             x: p.x,
             z: p.z,
             spawnOffset: p.spawnOffset,
-            score: p.address.toLowerCase().includes(q) ? 95 : 75,
+            score: p.address.toLowerCase().includes(q) ? 96 : 76,
           });
         }
       }
@@ -636,7 +1040,7 @@ export class HudSystem {
         if (h.name.toLowerCase().includes(q)) {
           hits.push({
             title: h.name,
-            subtitle: 'Przysiółek / część wsi',
+            subtitle: 'Część wsi / przysiółek',
             badge: 'Przysiółek',
             x: h.x,
             z: h.z,
@@ -655,7 +1059,7 @@ export class HudSystem {
         if (sc > 0) {
           hits.push({
             title: `Markowa ${a.num}`,
-            subtitle: a.label || 'Adres oficjalny PRG • 37-120',
+            subtitle: a.label || 'Adres PRG • 37-120 Markowa',
             badge: 'Adres',
             x: a.x,
             z: a.z,
@@ -668,7 +1072,7 @@ export class HudSystem {
       hits.sort((a, b) => b.score - a.score || a.title.length - b.title.length);
       const top = hits.slice(0, 8);
       if (top.length === 0) {
-        this.searchResultsEl.innerHTML = `<div class="search-empty">Brak wyników w Markowej dla „${rawQuery}”</div>`;
+        this.searchResultsEl.innerHTML = `<div class="oc-search-empty">Brak wyników dla „${rawQuery}”</div>`;
         this.searchResultsEl.style.display = 'flex';
         return;
       }
@@ -676,30 +1080,26 @@ export class HudSystem {
       this.searchResultsEl.innerHTML = '';
       for (const entry of top) {
         const row = document.createElement('div');
-        row.className = 'search-item';
+        row.className = 'oc-search-item';
         row.innerHTML = `
-          <div class="search-item-main">
-            <span class="search-item-title">${entry.title}</span>
-            <span class="search-item-sub">${entry.subtitle}</span>
+          <div class="oc-search-main">
+            <span class="oc-search-title">${entry.title}</span>
+            <span class="oc-search-sub">${entry.subtitle}</span>
           </div>
-          <span class="search-badge">${entry.badge}</span>
-          <button class="search-pin-btn" title="Ustaw cel na kompasie">🎯</button>
+          <span class="oc-badge">${entry.badge}</span>
+          <button class="oc-pin-btn" title="Ustaw cel">🎯</button>
         `;
-        row.querySelector('.search-item-main')!.addEventListener('click', () => {
-          this.callbacks.onTeleportCoords(
-            entry.x + entry.spawnOffset[0],
-            entry.z + entry.spawnOffset[1],
-            entry.x,
-            entry.z
-          );
+        row.querySelector('.oc-search-main')!.addEventListener('click', () => {
+          this.navigateTo(entry.x, entry.z, entry.spawnOffset, 64);
           if (entry.lm) this.markDiscovered(entry.lm);
           this.searchResultsEl.style.display = 'none';
           this.searchInputEl.blur();
         });
-        row.querySelector('.search-pin-btn')!.addEventListener('click', (ev) => {
+        row.querySelector('.oc-pin-btn')!.addEventListener('click', (ev) => {
           ev.stopPropagation();
           this.waypointCoords = { id: `search-${entry.title}`, x: entry.x, z: entry.z };
-          this.callbacks.onSetWaypointCoords(entry.x, entry.z);
+          this.callbacks.onSetWaypoint(entry.x, entry.z);
+          this.lastMinimapBgKey = '';
           this.searchResultsEl.style.display = 'none';
           this.searchInputEl.blur();
         });
@@ -720,206 +1120,74 @@ export class HudSystem {
       }
     });
     document.addEventListener('click', (e) => {
-      if (!this.searchInputEl.contains(e.target as Node) && !this.searchResultsEl.contains(e.target as Node)) {
+      if (
+        !this.searchInputEl.contains(e.target as Node) &&
+        !this.searchResultsEl.contains(e.target as Node)
+      ) {
         this.searchResultsEl.style.display = 'none';
       }
     });
   }
 
-  private saveDiscovered(): void {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify([...this.discovered]));
-    } catch {
-      // ignore
-    }
-  }
-
-  private updateQuestBadge(): void {
-    this.questEl.textContent = `Odkryto: ${this.discovered.size}/${this.data.landmarks.length}`;
-  }
-
-  private markDiscovered(lm: LandmarkData): void {
-    if (this.discovered.has(lm.id)) return;
-    this.discovered.add(lm.id);
-    this.saveDiscovered();
-    this.updateQuestBadge();
-    this.populateGuideList();
-
-    this.discoveryToastEl.textContent = `✨ Odkryto: ${lm.name} (${this.discovered.size}/${this.data.landmarks.length})`;
-    this.discoveryToastEl.classList.add('visible');
-    if (this.discoveryToastTimer !== null) {
-      window.clearTimeout(this.discoveryToastTimer);
-    }
-    this.discoveryToastTimer = window.setTimeout(() => {
-      this.discoveryToastEl.classList.remove('visible');
-    }, 3400);
-  }
-
-  private populateGuideList(): void {
-    const listEl = document.getElementById('landmark-list');
-    if (!listEl) return;
-    listEl.innerHTML = '';
-    for (const lm of this.data.landmarks) {
-      const isFound = this.discovered.has(lm.id);
-      const isTarget = this.waypointCoords?.id === lm.id;
-      const card = document.createElement('div');
-      card.className = `landmark-card${isFound ? ' discovered' : ''}`;
-      card.innerHTML = `
-        <div class="landmark-card-top">
-          <h3>${isFound ? '✓ ' : ''}${lm.name}</h3>
-          <span class="era-badge">${lm.era}</span>
-        </div>
-        <p>${lm.shortDesc}</p>
-        <div class="landmark-actions">
-          <button class="mini-btn primary" data-go="${lm.id}">Idź tutaj</button>
-          <button class="mini-btn" data-target="${lm.id}">${isTarget ? 'Usuń cel' : 'Ustaw cel'}</button>
-          <button class="mini-btn" data-read="${lm.id}">Historia</button>
-        </div>
-      `;
-      card.querySelector(`[data-go="${lm.id}"]`)!.addEventListener('click', () => {
-        this.callbacks.onTeleportCoords(
-          lm.x + lm.spawnOffset[0],
-          lm.z + lm.spawnOffset[1],
-          lm.x,
-          lm.z
-        );
-        this.markDiscovered(lm);
-        this.toggleGuide(false);
-      });
-      card.querySelector(`[data-target="${lm.id}"]`)!.addEventListener('click', () => {
-        if (this.waypointCoords?.id === lm.id) {
-          this.waypointCoords = null;
-          this.callbacks.onSetWaypointCoords(null, null);
-        } else {
-          this.waypointCoords = { id: lm.id, x: lm.x, z: lm.z };
-          this.callbacks.onSetWaypointCoords(lm.x, lm.z);
-        }
-        this.populateGuideList();
-        this.populatePlacesList();
-      });
-      card.querySelector(`[data-read="${lm.id}"]`)!.addEventListener('click', () => {
-        this.openStory(lm);
-      });
-      listEl.appendChild(card);
-    }
-  }
-
-  private populatePlacesList(): void {
-    const listEl = document.getElementById('places-list');
-    if (!listEl) return;
-    listEl.innerHTML = '';
-
-    const filtered = (this.data.places || []).filter(
-      (p: PlaceData) => this.placeFilter === 'all' || p.category === this.placeFilter
-    );
-
-    for (const p of filtered) {
-      const isTarget = this.waypointCoords?.id === p.id;
-      const card = document.createElement('div');
-      card.className = 'landmark-card';
-      card.innerHTML = `
-        <div class="landmark-card-top">
-          <h3>${p.name}</h3>
-          <span class="era-badge">${CATEGORY_LABELS[p.category]}</span>
-        </div>
-        <p><strong>${p.address}</strong> (${p.hamlet}) — ${p.desc}</p>
-        <div class="landmark-actions">
-          <button class="mini-btn primary" data-pgo="${p.id}">Idź tutaj</button>
-          <button class="mini-btn" data-ptarget="${p.id}">${isTarget ? 'Usuń cel' : 'Ustaw cel'}</button>
-        </div>
-      `;
-      card.querySelector(`[data-pgo="${p.id}"]`)!.addEventListener('click', () => {
-        this.callbacks.onTeleportCoords(
-          p.x + p.spawnOffset[0],
-          p.z + p.spawnOffset[1],
-          p.x,
-          p.z
-        );
-        this.toggleGuide(false);
-      });
-      card.querySelector(`[data-ptarget="${p.id}"]`)!.addEventListener('click', () => {
-        if (this.waypointCoords?.id === p.id) {
-          this.waypointCoords = null;
-          this.callbacks.onSetWaypointCoords(null, null);
-        } else {
-          this.waypointCoords = { id: p.id, x: p.x, z: p.z };
-          this.callbacks.onSetWaypointCoords(p.x, p.z);
-        }
-        this.populateGuideList();
-        this.populatePlacesList();
-      });
-      listEl.appendChild(card);
-    }
-  }
-
-  private populateTimeline(): void {
-    const tlEl = document.getElementById('timeline-list');
-    if (!tlEl) return;
-    tlEl.innerHTML = '';
-    for (const ev of TIMELINE_EVENTS) {
-      const item = document.createElement('div');
-      item.className = 'timeline-item';
-      item.innerHTML = `
-        <div class="timeline-year">${ev.year}</div>
-        <div class="timeline-content">
-          <h4>${ev.title}</h4>
-          <p>${ev.text}</p>
-        </div>
-      `;
-      tlEl.appendChild(item);
-    }
-  }
-
-  private selectMode(mode: TravelMode): void {
-    (Object.keys(this.modeBtns) as TravelMode[]).forEach((m) => {
-      this.modeBtns[m].classList.toggle('active', m === mode);
-    });
-    this.callbacks.onSelectTravelMode(mode);
-  }
-
   private bindEvents(root: HTMLElement): void {
     const welcomeEl = root.querySelector('#welcome-overlay') as HTMLElement;
     root.querySelector('#btn-enter-world')!.addEventListener('click', () => {
-      welcomeEl.style.display = 'none';
+      welcomeEl.classList.add('is-leaving');
+      window.setTimeout(() => {
+        welcomeEl.style.display = 'none';
+      }, 280);
       this.callbacks.onEnterWorld();
     });
 
+    this.modeBtns.orbit.addEventListener('click', () => this.selectMode('orbit'));
     this.modeBtns.walk.addEventListener('click', () => this.selectMode('walk'));
     this.modeBtns.bike.addEventListener('click', () => this.selectMode('bike'));
-    this.modeBtns.drone.addEventListener('click', () => this.selectMode('drone'));
     this.modeBtns.car.addEventListener('click', () => this.selectMode('car'));
+    this.modeBtns.fly.addEventListener('click', () => this.selectMode('fly'));
 
-    this.cameraBtnEl.addEventListener('click', () => {
-      const fp = this.callbacks.onToggleCamera();
-      this.updateCameraLabel(fp);
-    });
+    const cycleTimeAndSync = () => {
+      const res = this.callbacks.onCycleTime();
+      this.timeBtnEl.textContent = res.icon;
+      this.timeBtnEl.setAttribute('data-tooltip', `${res.label} [T]`);
+    };
 
-    this.timeBtnEl.addEventListener('click', () => {
-      const res = this.callbacks.onCycleTimeOfDay();
-      this.timeBtnEl.textContent = `☀️ ${res.label} [T]`;
-    });
-
-    this.weatherBtnEl.addEventListener('click', () => {
+    const cycleWeatherAndSync = () => {
       const res = this.callbacks.onCycleWeather();
-      this.weatherBtnEl.textContent = `🌤️ ${res.label} [G]`;
-    });
+      this.weatherBtnEl.textContent = res.icon;
+      this.weatherBtnEl.setAttribute('data-tooltip', `${res.label} [G]`);
+    };
 
-    root.querySelector('#btn-quality')!.addEventListener('click', () => {
-      this.callbacks.onCycleQuality();
-    });
+    const toggleCameraAndSync = () => {
+      if (this.currentMode === 'orbit') return;
+      this.isFirstPerson = this.callbacks.onToggleCamera();
+      this.cameraBtnEl.setAttribute(
+        'data-tooltip',
+        this.isFirstPerson ? 'Kamera 1. os. [V]' : 'Kamera 3. os. [V]'
+      );
+      this.crosshairEl.classList.toggle('visible', this.isFirstPerson);
+    };
 
-    this.muteBtnEl.addEventListener('click', () => {
+    const toggleMuteAndSync = () => {
       const muted = this.callbacks.onToggleMute();
       this.muteBtnEl.textContent = muted ? '🔇' : '🔊';
+      this.muteBtnEl.setAttribute(
+        'data-tooltip',
+        muted ? 'Dźwięk wyciszony [N]' : 'Dźwięk włączony [N]'
+      );
+    };
+
+    this.timeBtnEl.addEventListener('click', cycleTimeAndSync);
+    this.weatherBtnEl.addEventListener('click', cycleWeatherAndSync);
+    this.cameraBtnEl.addEventListener('click', toggleCameraAndSync);
+    this.muteBtnEl.addEventListener('click', toggleMuteAndSync);
+    this.guideBtnEl.addEventListener('click', () => this.toggleGuide());
+    this.minimapToggleBtnEl.addEventListener('click', () => {
+      this.setMinimapVisible(!this.isMinimapVisible);
     });
 
-    root.querySelector('#btn-guide')!.addEventListener('click', () => this.toggleGuide());
-    root.querySelector('#btn-tour')!.addEventListener('click', () => {
-      this.toggleGuide(true);
-      this.tabSwitchers.find((t) => t.id === 'tours')?.select();
-    });
     root.querySelector('#btn-close-guide')!.addEventListener('click', () => this.toggleGuide(false));
 
+    // Tour controls
     root.querySelector('#tour-speak-btn')!.addEventListener('click', () => {
       this.tourNarratorOn = !this.tourNarratorOn;
       if (!this.tourNarratorOn) {
@@ -934,7 +1202,7 @@ export class HudSystem {
     root.querySelector('#tour-go-btn')!.addEventListener('click', () => {
       if (!this.activeTour) return;
       const st = this.activeTour.stops[this.activeTourStopIdx];
-      this.callbacks.onTeleportCoords(st.x + st.spawnOffset[0], st.z + st.spawnOffset[1], st.x, st.z);
+      this.navigateTo(st.x, st.z, st.spawnOffset, 82);
     });
     root.querySelector('#tour-prev-btn')!.addEventListener('click', () => {
       if (!this.activeTour) return;
@@ -950,6 +1218,8 @@ export class HudSystem {
         this.tourStopAnnounced = false;
         this.callbacks.onTourStopChange(this.activeTourStopIdx);
         this.renderActiveTourStop();
+        const st = this.activeTour.stops[this.activeTourStopIdx];
+        this.navigateTo(st.x, st.z, st.spawnOffset, 82);
       } else {
         this.stopTour();
       }
@@ -958,7 +1228,7 @@ export class HudSystem {
 
     this.bindSearchEvents();
 
-    // 4 Guide tabs
+    // Guide tabs
     const tabs = [
       { id: 'landmarks', btn: root.querySelector('#tab-landmarks')!, panel: root.querySelector('#panel-landmarks')! },
       { id: 'places', btn: root.querySelector('#tab-places')!, panel: root.querySelector('#panel-places')! },
@@ -976,30 +1246,38 @@ export class HudSystem {
       return { id: t.id, select };
     });
 
-    // Place category filter chips
-    root.querySelectorAll('#place-filter-chips .chip-btn').forEach((chip) => {
+    // Category filter chips
+    root.querySelectorAll('#place-filter-chips .oc-chip').forEach((chip) => {
       chip.addEventListener('click', () => {
-        root.querySelectorAll('#place-filter-chips .chip-btn').forEach((c) => c.classList.remove('active'));
+        root.querySelectorAll('#place-filter-chips .oc-chip').forEach((c) => c.classList.remove('active'));
         chip.classList.add('active');
         this.placeFilter = (chip.getAttribute('data-cat') as PlaceCategory | 'all') || 'all';
         this.populatePlacesList();
       });
     });
 
+    // Landmark proximity prompt & story modal
     this.promptEl.addEventListener('click', () => {
       if (this.activeLandmark) this.openStory(this.activeLandmark);
     });
-
     root.querySelector('#btn-close-story')!.addEventListener('click', () => this.closeStory());
+    this.storyModalEl.addEventListener('click', (e) => {
+      if (e.target === this.storyModalEl) this.closeStory();
+    });
 
+    // Building inspector card
     root.querySelector('#inspector-close')!.addEventListener('click', () => {
       this.hideInspectedEntity();
-      this.callbacks.onClearSelection?.();
+      this.callbacks.onClearSelection();
     });
-    root.querySelector('#inspector-go-btn')!.addEventListener('click', () => {
+    this.inspectorGoBtn.addEventListener('click', () => {
       if (!this.inspectedEntity) return;
       const e = this.inspectedEntity;
-      this.callbacks.onTeleportCoords(e.spawnX, e.spawnZ, e.worldX, e.worldZ);
+      if (this.currentMode === 'orbit') {
+        this.callbacks.onFlyTo(e.worldX, e.worldZ, Math.max(36, e.viewDist));
+      } else {
+        this.callbacks.onWalkTo(e.spawnX, e.spawnZ, e.worldX, e.worldZ);
+      }
       if (e.landmark) this.markDiscovered(e.landmark);
     });
     this.inspectorStoryBtn.addEventListener('click', () => {
@@ -1008,7 +1286,7 @@ export class HudSystem {
       }
     });
 
-    // Mobile touch D-pad & altitude buttons
+    // Touch D-pad
     const activeTouchKeys = new Set<string>();
     const emitVirtual = () => {
       const fwd = (activeTouchKeys.has('fwd') ? 1 : 0) - (activeTouchKeys.has('back') ? 1 : 0);
@@ -1016,7 +1294,7 @@ export class HudSystem {
       const asc = (activeTouchKeys.has('up') ? 1 : 0) - (activeTouchKeys.has('down') ? 1 : 0);
       this.callbacks.onVirtualInput(fwd, right, asc);
     };
-    root.querySelectorAll('#touch-controls .touch-btn').forEach((btn) => {
+    root.querySelectorAll('#touch-controls .oc-touch-btn').forEach((btn) => {
       const key = btn.getAttribute('data-vkey');
       if (!key) return;
       const press = (e: Event) => {
@@ -1040,28 +1318,25 @@ export class HudSystem {
     window.addEventListener('blur', () => {
       if (activeTouchKeys.size > 0) {
         activeTouchKeys.clear();
-        root.querySelectorAll('#touch-controls .touch-btn.pressed').forEach((b) => b.classList.remove('pressed'));
+        root
+          .querySelectorAll('#touch-controls .oc-touch-btn.pressed')
+          .forEach((b) => b.classList.remove('pressed'));
         emitVirtual();
       }
     });
 
+    // Minimap controls
     const setZoomIndex = (next: number): void => {
       this.zoomIndex = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, next));
       this.minimapZoomLabelEl.textContent = ZOOM_LEVELS[this.zoomIndex].label;
+      this.lastMinimapBgKey = '';
     };
-
-    root.querySelector('#minimap-zoom-out')!.addEventListener('click', () => {
-      setZoomIndex(this.zoomIndex - 1);
-    });
-    root.querySelector('#minimap-zoom-in')!.addEventListener('click', () => {
-      setZoomIndex(this.zoomIndex + 1);
-    });
-    this.minimapZoomLabelEl.addEventListener('click', () => {
-      setZoomIndex((this.zoomIndex + 1) % ZOOM_LEVELS.length);
-    });
-    this.minimapExpandBtn.addEventListener('click', () => {
-      this.toggleMinimapExpanded();
-    });
+    root.querySelector('#minimap-zoom-out')!.addEventListener('click', () => setZoomIndex(this.zoomIndex - 1));
+    root.querySelector('#minimap-zoom-in')!.addEventListener('click', () => setZoomIndex(this.zoomIndex + 1));
+    this.minimapZoomLabelEl.addEventListener('click', () =>
+      setZoomIndex((this.zoomIndex + 1) % ZOOM_LEVELS.length)
+    );
+    this.minimapExpandBtn.addEventListener('click', () => this.toggleMinimapExpanded());
 
     this.minimapCanvas.addEventListener(
       'wheel',
@@ -1073,7 +1348,7 @@ export class HudSystem {
       { passive: false }
     );
 
-    const canvasToWorld = (e: MouseEvent): { wx: number; wz: number; cssX: number; cssY: number; rect: DOMRect } => {
+    const canvasToWorld = (e: MouseEvent) => {
       const rect = this.minimapCanvas.getBoundingClientRect();
       const cssX = e.clientX - rect.left;
       const cssY = e.clientY - rect.top;
@@ -1082,25 +1357,21 @@ export class HudSystem {
       return { wx, wz, cssX, cssY, rect };
     };
 
-    const findHoveredTarget = (
-      cssX: number,
-      cssY: number,
-      rect: DOMRect
-    ): {
-      kind: 'landmark' | 'place';
-      id: string;
-      name: string;
-      x: number;
-      z: number;
-      spawnOffset: [number, number];
-      lm?: LandmarkData;
-    } | null => {
+    const findHoveredTarget = (cssX: number, cssY: number, rect: DOMRect) => {
       const worldPerPx = this.lastMapSpan / rect.width;
       const hitWorldR = 12 * worldPerPx;
       const clickWX = this.lastMapCenterX + (cssX / rect.width - 0.5) * this.lastMapSpan;
       const clickWZ = this.lastMapCenterZ + (cssY / rect.height - 0.5) * this.lastMapSpan;
 
-      let best: ReturnType<typeof findHoveredTarget> = null;
+      let best: {
+        kind: 'landmark' | 'place';
+        id: string;
+        name: string;
+        x: number;
+        z: number;
+        spawnOffset: [number, number];
+        lm?: LandmarkData;
+      } | null = null;
       let bestD = hitWorldR;
 
       for (const lm of this.data.landmarks) {
@@ -1139,11 +1410,11 @@ export class HudSystem {
       const { wx, wz, cssX, cssY, rect } = canvasToWorld(e);
       const hit = findHoveredTarget(cssX, cssY, rect);
       if (hit) {
-        this.minimapTooltipEl.textContent = `${hit.name} (kliknij, aby przejść)`;
+        this.minimapTooltipEl.textContent = hit.name;
         return;
       }
       if (!pointInPolygon(wx, wz, this.data.boundary)) {
-        this.minimapTooltipEl.textContent = 'Poza granicą wsi Markowa';
+        this.minimapTooltipEl.textContent = 'Poza granicą Markowej';
         return;
       }
       let hamlet = 'Markowa';
@@ -1155,11 +1426,11 @@ export class HudSystem {
           hamlet = h.name;
         }
       }
-      this.minimapTooltipEl.textContent = `${hamlet} • Klik: idź • PPM: cel`;
+      this.minimapTooltipEl.textContent = `${hamlet} • PPM: cel`;
     });
 
     this.minimapCanvas.addEventListener('mouseleave', () => {
-      this.minimapTooltipEl.textContent = 'Kliknij na mapę, aby się przenieść';
+      this.minimapTooltipEl.textContent = 'Kliknij, aby się przenieść';
     });
 
     this.minimapCanvas.addEventListener('click', (e) => {
@@ -1174,19 +1445,15 @@ export class HudSystem {
           return;
         }
         this.waypointCoords = { id: hit?.id || 'map-pin', x: tx, z: tz };
-        this.callbacks.onSetWaypointCoords(tx, tz);
+        this.callbacks.onSetWaypoint(tx, tz);
         this.populateGuideList();
         this.populatePlacesList();
+        this.lastMinimapBgKey = '';
         return;
       }
 
       if (hit) {
-        this.callbacks.onTeleportCoords(
-          hit.x + hit.spawnOffset[0],
-          hit.z + hit.spawnOffset[1],
-          hit.x,
-          hit.z
-        );
+        this.navigateTo(hit.x, hit.z, hit.spawnOffset, 86);
         if (hit.lm) this.markDiscovered(hit.lm);
         if (this.isMinimapExpanded) this.toggleMinimapExpanded(false);
         return;
@@ -1196,7 +1463,11 @@ export class HudSystem {
         this.showBoundaryWarning();
         return;
       }
-      this.callbacks.onTeleportCoords(wx, wz, wx, wz);
+      if (this.currentMode === 'orbit') {
+        this.callbacks.onFlyTo(wx, wz, 140);
+      } else {
+        this.callbacks.onWalkTo(wx, wz, wx, wz);
+      }
       if (this.isMinimapExpanded) this.toggleMinimapExpanded(false);
     });
 
@@ -1211,18 +1482,17 @@ export class HudSystem {
         return;
       }
       this.waypointCoords = { id: hit?.id || 'map-pin', x: tx, z: tz };
-      this.callbacks.onSetWaypointCoords(tx, tz);
+      this.callbacks.onSetWaypoint(tx, tz);
       this.populateGuideList();
       this.populatePlacesList();
-      this.minimapTooltipEl.textContent = `Ustawiono cel: ${hit ? hit.name : 'punkt na mapie'}`;
+      this.lastMinimapBgKey = '';
+      this.minimapTooltipEl.textContent = `Cel: ${hit ? hit.name : 'punkt na mapie'}`;
     });
 
+    // Global keyboard shortcuts
     window.addEventListener('keydown', (e) => {
       if (welcomeEl.style.display !== 'none') return;
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement
-      ) {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
       if (e.key === '/') {
@@ -1230,316 +1500,39 @@ export class HudSystem {
         this.searchInputEl.focus();
         return;
       }
-
-      if (e.code === 'Digit1') {
-        this.selectMode('walk');
-      } else if (e.code === 'Digit2') {
-        this.selectMode('bike');
-      } else if (e.code === 'Digit3') {
-        this.selectMode('drone');
-      } else if (e.code === 'Digit4') {
-        this.selectMode('car');
-      } else if (e.code === 'KeyV') {
-        const fp = this.callbacks.onToggleCamera();
-        this.updateCameraLabel(fp);
-      } else if (e.code === 'KeyT') {
-        const res = this.callbacks.onCycleTimeOfDay();
-        this.timeBtnEl.textContent = `☀️ ${res.label} [T]`;
-      } else if (e.code === 'KeyG') {
-        const res = this.callbacks.onCycleWeather();
-        this.weatherBtnEl.textContent = `🌤️ ${res.label} [G]`;
-      } else if (e.code === 'KeyN') {
-        const muted = this.callbacks.onToggleMute();
-        this.muteBtnEl.textContent = muted ? '🔇' : '🔊';
-      } else if (e.code === 'KeyM') {
+      if (e.code === 'Digit1') this.selectMode('orbit');
+      else if (e.code === 'Digit2') this.selectMode('walk');
+      else if (e.code === 'Digit3') this.selectMode('bike');
+      else if (e.code === 'Digit4') this.selectMode('car');
+      else if (e.code === 'Digit5') this.selectMode('fly');
+      else if (e.code === 'KeyT') cycleTimeAndSync();
+      else if (e.code === 'KeyG') cycleWeatherAndSync();
+      else if (e.code === 'KeyV') toggleCameraAndSync();
+      else if (e.code === 'KeyN') toggleMuteAndSync();
+      else if (e.code === 'KeyM') {
         if (this.isStoryOpen) this.closeStory();
         this.toggleGuide();
       } else if (e.code === 'KeyE') {
-        if (this.isStoryOpen) {
-          this.closeStory();
-        } else if (this.activeLandmark) {
-          this.openStory(this.activeLandmark);
-        }
+        if (this.isStoryOpen) this.closeStory();
+        else if (this.activeLandmark) this.openStory(this.activeLandmark);
       } else if (e.code === 'Tab') {
         e.preventDefault();
-        this.toggleMinimapExpanded();
+        if (!this.isMinimapVisible) this.setMinimapVisible(true);
+        else this.toggleMinimapExpanded();
       } else if (e.code === 'Escape') {
         if (this.isStoryOpen) this.closeStory();
-        else if (this.inspectedEntity) {
+        else if (this.searchResultsEl.style.display !== 'none') {
+          this.searchResultsEl.style.display = 'none';
+        } else if (this.inspectedEntity) {
           this.hideInspectedEntity();
-          this.callbacks.onClearSelection?.();
+          this.callbacks.onClearSelection();
         } else if (this.isMinimapExpanded) this.toggleMinimapExpanded(false);
         else if (this.isGuideOpen) this.toggleGuide(false);
       }
     });
-  }
 
-  public showInspectedEntity(entity: InspectedEntity): void {
-    this.inspectedEntity = entity;
-    this.inspectorBadgeEl.textContent = entity.categoryLabel;
-    this.inspectorTitleEl.textContent = entity.title;
-    this.inspectorSubtitleEl.textContent = entity.subtitle;
-    this.inspectorHamletEl.textContent = `Część wsi: ${entity.hamlet}`;
-
-    if (entity.kind === 'building') {
-      this.inspectorStatsEl.style.display = 'grid';
-      this.inspectorStatsEl.innerHTML = `
-        <div class="insp-stat"><span>Wysokość</span><strong>${entity.heightMeters ?? '-'} m</strong></div>
-        <div class="insp-stat"><span>Powierzchnia</span><strong>${entity.areaM2 ?? '-'} m²</strong></div>
-        <div class="insp-stat"><span>Dach / Kond.</span><strong>${entity.roofLabel ?? '-'} • ${entity.levels ?? 1}</strong></div>
-        <div class="insp-stat"><span>Teren</span><strong>${entity.elevationMeters} m n.p.m.</strong></div>
-      `;
-    } else {
-      this.inspectorStatsEl.style.display = 'grid';
-      this.inspectorStatsEl.innerHTML = `
-        <div class="insp-stat"><span>Teren</span><strong>${entity.elevationMeters} m n.p.m.</strong></div>
-        <div class="insp-stat"><span>Kategoria</span><strong>${entity.categoryLabel}</strong></div>
-      `;
-    }
-
-    if (entity.description) {
-      this.inspectorDescEl.textContent = entity.description;
-      this.inspectorDescEl.style.display = 'block';
-    } else {
-      this.inspectorDescEl.style.display = 'none';
-    }
-
-    this.inspectorStoryBtn.style.display = entity.landmark ? 'inline-flex' : 'none';
-    this.inspectorCardEl.style.display = 'block';
-  }
-
-  public hideInspectedEntity(): void {
-    this.inspectedEntity = null;
-    this.inspectorCardEl.style.display = 'none';
-  }
-
-  private updateCameraLabel(isFirstPerson: boolean): void {
-    this.cameraBtnEl.textContent = isFirstPerson ? '🎥 1. os. [V]' : '🎥 3. os. [V]';
-    this.crosshairEl.classList.toggle('visible', isFirstPerson);
-  }
-
-  public toggleMinimapExpanded(force?: boolean): void {
-    this.isMinimapExpanded = force !== undefined ? force : !this.isMinimapExpanded;
-    this.minimapWrapEl.classList.toggle('expanded', this.isMinimapExpanded);
-    this.minimapExpandBtn.textContent = this.isMinimapExpanded ? '⤡ Mała' : '⤢ Duża';
-    const targetRes = this.isMinimapExpanded ? 1000 : 368;
-    if (this.minimapCanvas.width !== targetRes) {
-      this.minimapCanvas.width = targetRes;
-      this.minimapCanvas.height = targetRes;
-    }
-    this.callbacks.onModalStateChange(
-      this.isGuideOpen || this.isStoryOpen || this.isMinimapExpanded
-    );
-  }
-
-  public toggleGuide(force?: boolean): void {
-    this.isGuideOpen = force !== undefined ? force : !this.isGuideOpen;
-    if (this.isGuideOpen && this.isMinimapExpanded) {
-      this.isMinimapExpanded = false;
-      this.minimapWrapEl.classList.remove('expanded');
-      this.minimapExpandBtn.textContent = '⤢ Duża';
-      this.minimapCanvas.width = 368;
-      this.minimapCanvas.height = 368;
-    }
-    this.guideDrawerEl.classList.toggle('open', this.isGuideOpen);
-    this.callbacks.onModalStateChange(
-      this.isGuideOpen || this.isStoryOpen || this.isMinimapExpanded
-    );
-  }
-
-  public openStory(lm: LandmarkData): void {
-    this.markDiscovered(lm);
-    this.isStoryOpen = true;
-    const photo = LANDMARK_PHOTOS[lm.id];
-    if (photo) {
-      this.storyPhotoEl.src = photo.src;
-      this.storyPhotoEl.alt = lm.name;
-      this.storyPhotoCaptionEl.textContent = photo.caption;
-      this.storyPhotoWrapEl.style.display = 'block';
-    } else {
-      this.storyPhotoWrapEl.style.display = 'none';
-      this.storyPhotoEl.removeAttribute('src');
-    }
-    this.storyEraEl.textContent = lm.era;
-    this.storyTitleEl.textContent = lm.name;
-    this.storyBodyEl.textContent = lm.fullHistory;
-    this.storyMetaEl.textContent = `Markowa • kategoria: ${lm.category}`;
-    this.storyModalEl.classList.add('open');
-    this.callbacks.onModalStateChange(true);
-  }
-
-  public closeStory(): void {
-    this.isStoryOpen = false;
-    this.storyModalEl.classList.remove('open');
-    this.callbacks.onModalStateChange(this.isGuideOpen);
-  }
-
-  public showBoundaryWarning(): void {
-    this.boundaryToastEl.classList.add('visible');
-    if (this.boundaryToastTimer !== null) {
-      window.clearTimeout(this.boundaryToastTimer);
-    }
-    this.boundaryToastTimer = window.setTimeout(() => {
-      this.boundaryToastEl.classList.remove('visible');
-    }, 2800);
-  }
-
-  public updateFps(fps: number): void {
-    this.fpsEl.textContent = `${fps} FPS`;
-  }
-
-  private updateCompass(px: number, pz: number, yaw: number): void {
-    if (
-      Math.abs(yaw - this.lastCompassYaw) < 0.015 &&
-      Math.hypot(px - this.lastCompassX, pz - this.lastCompassZ) < 4
-    ) {
-      return;
-    }
-    this.lastCompassYaw = yaw;
-    this.lastCompassX = px;
-    this.lastCompassZ = pz;
-
-    const bearingDeg = (((-yaw * 180) / Math.PI) % 360 + 360) % 360;
-    const dirs: [number, string][] = [
-      [0, 'N'],
-      [45, 'NE'],
-      [90, 'E'],
-      [135, 'SE'],
-      [180, 'S'],
-      [225, 'SW'],
-      [270, 'W'],
-      [315, 'NW'],
-    ];
-
-    const pxPerDeg = 2.0;
-    const items: string[] = [];
-
-    for (const [deg, label] of dirs) {
-      let diff = deg - bearingDeg;
-      if (diff > 180) diff -= 360;
-      if (diff < -180) diff += 360;
-      if (Math.abs(diff) <= 68) {
-        items.push(
-          `<span class="compass-dir" style="left:calc(50% + ${(diff * pxPerDeg).toFixed(1)}px)">${label}</span>`
-        );
-      }
-    }
-
-    for (const lm of this.data.landmarks) {
-      const dx = lm.x - px;
-      const dz = lm.z - pz;
-      const d = Math.hypot(dx, dz);
-      if (d < 4) continue;
-      const lmDeg = (((Math.atan2(dx, -dz) * 180) / Math.PI) % 360 + 360) % 360;
-      let diff = lmDeg - bearingDeg;
-      if (diff > 180) diff -= 360;
-      if (diff < -180) diff += 360;
-      if (Math.abs(diff) <= 68) {
-        const isTarget = this.waypointCoords?.id === lm.id;
-        items.push(
-          `<span class="compass-marker${isTarget ? ' target' : ''}" style="left:calc(50% + ${(diff * pxPerDeg).toFixed(1)}px)">◆</span>`
-        );
-      }
-    }
-
-    if (this.waypointCoords && !this.data.landmarks.some((l) => l.id === this.waypointCoords!.id)) {
-      const dx = this.waypointCoords.x - px;
-      const dz = this.waypointCoords.z - pz;
-      const lmDeg = (((Math.atan2(dx, -dz) * 180) / Math.PI) % 360 + 360) % 360;
-      let diff = lmDeg - bearingDeg;
-      if (diff > 180) diff -= 360;
-      if (diff < -180) diff += 360;
-      if (Math.abs(diff) <= 68) {
-        items.push(
-          `<span class="compass-marker target" style="left:calc(50% + ${(diff * pxPerDeg).toFixed(1)}px)">◆</span>`
-        );
-      }
-    }
-
-    this.compassTrackEl.innerHTML = items.join('');
-  }
-
-  public update(
-    playerX: number,
-    playerZ: number,
-    playerYaw: number,
-    altitudeMeters: number,
-    speedKmh: number,
-    plaque: LocationPlaque,
-    refreshText = true
-  ): void {
-    if (refreshText) {
-      this.altitudeEl.textContent = `${Math.round(altitudeMeters)} m n.p.m.`;
-      this.speedEl.textContent = `${speedKmh} km/h`;
-
-      this.plaqueHeaderEl.textContent = `MARKOWA • ${plaque.hamlet.toUpperCase()}`;
-      this.plaqueRoadEl.textContent = plaque.roadTitle;
-      this.plaqueDetailEl.textContent = plaque.detailLine;
-
-      let nearest: LandmarkData | null = null;
-      let nearestDist = Infinity;
-      for (const lm of this.data.landmarks) {
-        const px = lm.x + lm.spawnOffset[0] * 0.55;
-        const pz = lm.z + lm.spawnOffset[1] * 0.55;
-        const d = Math.min(
-          Math.hypot(playerX - lm.x, playerZ - lm.z),
-          Math.hypot(playerX - px, playerZ - pz)
-        );
-        if (d < nearestDist) {
-          nearestDist = d;
-          nearest = lm;
-        }
-      }
-
-      if (nearest) {
-        this.nearestEl.textContent = `Zabytek: ${nearest.name} (${Math.round(nearestDist)} m)`;
-        if (nearestDist <= 20) {
-          this.markDiscovered(nearest);
-        }
-      }
-
-      if (
-        this.waypointCoords &&
-        Math.hypot(playerX - this.waypointCoords.x, playerZ - this.waypointCoords.z) <= 20
-      ) {
-        this.waypointCoords = null;
-        this.callbacks.onSetWaypointCoords(null, null);
-        this.populateGuideList();
-        this.populatePlacesList();
-      }
-
-      if (nearest && nearestDist <= 20) {
-        this.activeLandmark = nearest;
-        this.promptTitleEl.textContent = `Poznaj historię: ${nearest.name}`;
-        this.promptEl.style.display = 'flex';
-      } else {
-        this.activeLandmark = null;
-        this.promptEl.style.display = 'none';
-      }
-
-      if (this.activeTour) {
-        const st = this.activeTour.stops[this.activeTourStopIdx];
-        const dist = Math.hypot(playerX - st.x, playerZ - st.z);
-        this.tourDistEl.textContent = `${Math.round(dist)} m`;
-        if (dist <= 20 && !this.tourStopAnnounced) {
-          this.tourStopAnnounced = true;
-          this.discoveryToastEl.textContent = `🎧 Przystanek ${this.activeTourStopIdx + 1}: ${st.title}`;
-          this.discoveryToastEl.classList.add('visible');
-          if (this.discoveryToastTimer !== null) {
-            window.clearTimeout(this.discoveryToastTimer);
-          }
-          this.discoveryToastTimer = window.setTimeout(() => {
-            this.discoveryToastEl.classList.remove('visible');
-          }, 3200);
-          if (this.tourNarratorOn) {
-            speakPolish(`${st.title}. ${st.narration}`);
-          }
-        }
-      }
-    }
-
-    this.updateCompass(playerX, playerZ, playerYaw);
-    this.drawMinimap(playerX, playerZ, playerYaw);
+    // Keep unused reference lint-happy (used for opening tours tab from keyboard/external if needed)
+    void this.tabSwitchers;
   }
 
   private drawMinimap(px: number, pz: number, yaw: number): void {
@@ -1558,8 +1551,6 @@ export class HudSystem {
     this.lastMapCenterZ = czWorld;
     this.lastMapSpan = span;
 
-    // Quantize panning cache key so static background (3248 buildings + 1410 roads)
-    // is only redrawn when zoom, expansion, waypoint, discoveries, or pan bucket changes!
     const step = Math.max(10, span / 60);
     const qcx = level.span === 0 ? 0 : Math.round(cxWorld / step);
     const qcz = level.span === 0 ? 0 : Math.round(czWorld / step);
@@ -1576,9 +1567,10 @@ export class HudSystem {
         this.minimapBgCanvas.height = h;
       }
       const ctx = this.minimapBgCtx;
-      ctx.fillStyle = '#0c1319';
+      ctx.fillStyle = '#0b1116';
       ctx.fillRect(0, 0, w, h);
 
+      // Village boundary polygon
       ctx.beginPath();
       this.data.boundary.forEach(([bx, bz], i) => {
         const mx = toMapX(bx);
@@ -1593,7 +1585,8 @@ export class HudSystem {
       ctx.lineWidth = this.isMinimapExpanded ? 3 : 2;
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(74, 155, 204, 0.65)';
+      // Waterways
+      ctx.strokeStyle = 'rgba(74, 155, 204, 0.62)';
       ctx.lineWidth = span <= 600 ? 3.2 : 1.6;
       for (const ww of this.data.waterways) {
         if (ww.p.length < 2) continue;
@@ -1605,9 +1598,10 @@ export class HudSystem {
         ctx.stroke();
       }
 
+      // Buildings when zoomed in or expanded
       if (span <= 1400 || this.isMinimapExpanded) {
         const halfVis = span * 0.55;
-        ctx.fillStyle = 'rgba(214, 198, 172, 0.52)';
+        ctx.fillStyle = 'rgba(214, 198, 172, 0.5)';
         for (const b of this.data.buildings) {
           if (b.p.length < 3) continue;
           const [bx0, bz0] = b.p[0];
@@ -1622,14 +1616,15 @@ export class HudSystem {
         }
       }
 
+      // Roads
       for (const r of this.data.roads) {
         if (r.p.length < 2) continue;
         if (r.k === 'path' && span > 1300) continue;
         ctx.strokeStyle =
           r.k === 'main'
-            ? 'rgba(241, 245, 249, 0.82)'
+            ? 'rgba(241, 245, 249, 0.85)'
             : r.k === 'local'
-            ? 'rgba(148, 163, 184, 0.45)'
+            ? 'rgba(148, 163, 184, 0.46)'
             : 'rgba(148, 163, 184, 0.24)';
         ctx.lineWidth = r.k === 'main' ? (span <= 600 ? 4.5 : 2.4) : span <= 600 ? 2.2 : 1.0;
         ctx.beginPath();
@@ -1640,19 +1635,20 @@ export class HudSystem {
         ctx.stroke();
       }
 
+      // Hamlet labels
       if (this.isMinimapExpanded || (span >= 1200 && span <= 3000)) {
-        ctx.font = this.isMinimapExpanded ? 'bold 20px sans-serif' : 'bold 15px sans-serif';
+        ctx.font = this.isMinimapExpanded ? '600 20px sans-serif' : '600 15px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
         for (const hm of this.data.hamlets || []) {
           const hx = toMapX(hm.x);
           const hy = toMapY(hm.z);
           if (hx < 20 || hx > w - 20 || hy < 20 || hy > h - 20) continue;
-          const shortName = hm.name.replace(' (Centrum)', '');
-          ctx.fillText(shortName, hx, hy - 8);
+          ctx.fillText(hm.name.replace(' (Centrum)', ''), hx, hy - 8);
         }
       }
 
+      // Places
       for (const p of this.data.places || []) {
         const lx = toMapX(p.x);
         const ly = toMapY(p.z);
@@ -1669,16 +1665,18 @@ export class HudSystem {
         ctx.fill();
       }
 
+      // Landmarks
       for (const lm of this.data.landmarks) {
         const lx = toMapX(lm.x);
         const ly = toMapY(lm.z);
         const isTarget = this.waypointCoords?.id === lm.id;
-        ctx.fillStyle = isTarget ? '#38bdf8' : this.discovered.has(lm.id) ? '#4ade80' : '#facc15';
+        ctx.fillStyle = isTarget ? '#38bdf8' : this.discovered.has(lm.id) ? '#4ade80' : '#eab308';
         ctx.beginPath();
-        ctx.arc(lx, ly, (isTarget ? 6.5 : 4.5) * pinScale, 0, Math.PI * 2);
+        ctx.arc(lx, ly, (isTarget ? 6.8 : 4.6) * pinScale, 0, Math.PI * 2);
         ctx.fill();
       }
 
+      // Free map waypoint
       if (this.waypointCoords && this.waypointCoords.id === 'map-pin') {
         const wx = toMapX(this.waypointCoords.x);
         const wy = toMapY(this.waypointCoords.z);
@@ -1690,7 +1688,7 @@ export class HudSystem {
       }
     }
 
-    // Fast single blit + live player arrow
+    // Fast cached blit + live directional arrow
     outCtx.drawImage(this.minimapBgCanvas, 0, 0);
     const mx = toMapX(px);
     const my = toMapY(pz);
@@ -1698,8 +1696,8 @@ export class HudSystem {
     outCtx.translate(mx, my);
     outCtx.rotate(-yaw);
     outCtx.scale(pinScale, pinScale);
-    outCtx.fillStyle = '#ef4444';
-    outCtx.strokeStyle = '#ffffff';
+    outCtx.fillStyle = '#eab308';
+    outCtx.strokeStyle = '#0b1116';
     outCtx.lineWidth = 2;
     outCtx.beginPath();
     outCtx.moveTo(0, -10);

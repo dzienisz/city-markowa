@@ -1,29 +1,14 @@
-export type TimeOfDay = 'morning' | 'afternoon' | 'sunset' | 'night';
+export type TimeOfDay = 'sunrise' | 'noon' | 'afternoon' | 'sunset' | 'night';
 
 export type WeatherType = 'clear' | 'mist' | 'rain' | 'autumn';
 
-export type TravelMode = 'walk' | 'bike' | 'drone' | 'car';
+export type ViewMode = 'orbit' | 'walk' | 'bike' | 'car' | 'fly';
 
 export type RoadKind = 'main' | 'local' | 'service' | 'path';
 
 export type RoofShape = 'gable' | 'hipped' | 'flat' | 'shed' | 'pyramidal';
 
 export type PlaceCategory = 'school' | 'bakery' | 'shop' | 'service';
-
-export type PlaceStyle =
-  | 'school-main'
-  | 'school-branch'
-  | 'bakery'
-  | 'supermarket-yellow'
-  | 'supermarket-green'
-  | 'retail-strip'
-  | 'shop-local'
-  | 'shop-gs'
-  | 'post'
-  | 'pharmacy'
-  | 'bank'
-  | 'fuel'
-  | 'fire';
 
 export interface HamletData {
   name: string;
@@ -37,7 +22,7 @@ export interface PlaceData {
   address: string;
   hamlet: string;
   category: PlaceCategory;
-  style: PlaceStyle;
+  style: string;
   x: number;
   z: number;
   spawnOffset: [number, number];
@@ -55,11 +40,6 @@ export interface CrossingData {
   x: number;
   z: number;
   marked?: boolean;
-}
-
-export interface FenceData {
-  p: [number, number][];
-  k: 'fence' | 'wall' | 'hedge';
 }
 
 export interface BuildingData {
@@ -154,14 +134,13 @@ export interface MarkowaData {
   waterways: WaterwayData[];
   roads: RoadData[];
   buildings: BuildingData[];
-  trees: [number, number, number, number][]; // [x, z, species, scale]
+  trees: [number, number, number, number][];
   landmarks: LandmarkData[];
   hamlets?: HamletData[];
   places?: PlaceData[];
   addresses?: AddressAnchor[];
   sidewalks?: { p: [number, number][]; w: number }[];
   crossings?: CrossingData[];
-  fences?: FenceData[];
   hdOrtho?: {
     minX: number;
     minZ: number;
@@ -169,4 +148,34 @@ export interface MarkowaData {
     cols: number;
     rows: number;
   };
+}
+
+export interface InspectedEntity {
+  kind: 'landmark' | 'place' | 'building';
+  id: string;
+  title: string;
+  subtitle: string;
+  hamlet: string;
+  categoryLabel: string;
+  worldX: number;
+  worldZ: number;
+  viewDist: number;
+  spawnX: number;
+  spawnZ: number;
+  heightMeters?: number;
+  areaM2?: number;
+  levels?: number;
+  roofLabel?: string;
+  isLod2?: boolean;
+  elevationMeters: number;
+  description?: string;
+  landmark?: LandmarkData;
+  place?: PlaceData;
+}
+
+export interface LocationPlaque {
+  hamlet: string;
+  roadTitle: string;
+  detailLine: string;
+  roadType: RoadKind | 'offroad';
 }

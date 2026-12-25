@@ -1,4 +1,4 @@
-import { TravelMode, WaterwayData } from '../types';
+import { ViewMode, WaterwayData } from '../types';
 
 export class SpatialSoundscape {
   private ctx: AudioContext | null = null;
@@ -163,7 +163,7 @@ export class SpatialSoundscape {
     pz: number,
     isMovingGround: boolean,
     isSprinting: boolean,
-    travelMode: TravelMode,
+    travelMode: ViewMode,
     speedKmh: number,
     isNight: boolean,
     isRain: boolean,
@@ -212,8 +212,11 @@ export class SpatialSoundscape {
       this.playChurchBell();
     }
 
-    // 5. Footsteps / bike tick / subtle car engine / soft UFO hum
-    if (travelMode === 'drone') {
+    // 5. Footsteps / bike tick / subtle car engine / soft drone hum
+    if (travelMode === 'orbit') {
+      return;
+    }
+    if (travelMode === 'fly') {
       if (elapsed - this.lastStepTime > 0.24) {
         this.lastStepTime = elapsed;
         const f = 148 + Math.sin(elapsed * 2.5) * 14 + Math.min(80, speedKmh * 0.4);
