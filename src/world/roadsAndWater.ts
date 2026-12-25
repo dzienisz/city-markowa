@@ -3,6 +3,13 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { MarkowaData, RoadKind } from '../types';
 import { TerrainSystem } from './terrain';
 import { createStoneWallPBR, loadAsphaltPBRMaps, loadSidewalkPBR } from './textures';
+import {
+  ATMO_NOISE_GLSL,
+  ATMO_ORTHO_GLSL,
+  ATMO_SUNMAP_GLSL,
+  bindSharedUniforms,
+  SharedAtmosphereUniforms,
+} from './atmosphere';
 
 export interface CrosswalkAnchor {
   x: number;
@@ -524,6 +531,7 @@ export class RoadsAndWaterSystem {
   private readonly surfaceGrid = new Map<string, SurfaceSeg[]>();
   private readonly bridgesList: BridgeDeck[] = [];
   private readonly excludeBoxes: ExcludeBox[] = [];
+  private readonly atmo?: SharedAtmosphereUniforms;
   private lampMat: THREE.MeshStandardMaterial | null = null;
   private lampLights: THREE.PointLight[] = [];
 
@@ -580,7 +588,12 @@ export class RoadsAndWaterSystem {
     return best;
   }
 
-  constructor(data: MarkowaData, terrain: TerrainSystem) {
+  constructor(
+    data: MarkowaData,
+    terrain: TerrainSystem,
+    atmo?: SharedAtmosphereUniforms
+  ) {
+    this.atmo = atmo;
     // Exclude landmark terraces so OSM paths & park walkways stop cleanly at plaza edges
     const mus = data.landmarks.find((l) => l.id === 'muzeum-ulmow');
     if (mus) {
@@ -641,9 +654,9 @@ export class RoadsAndWaterSystem {
       maxSegLen: number;
       threeLane: boolean;
     }[] = [
-      { kind: 'path', yOffset: 0.06, dashed: false, color: '#7a6852', roughness: 0.96, polyOffset: -1, usePbr: false, maxSegLen: 5.0, threeLane: false },
-      { kind: 'service', yOffset: 0.1, dashed: false, color: '#61666c', roughness: 0.9, polyOffset: -2, usePbr: true, maxSegLen: 5.0, threeLane: false },
-      { kind: 'local', yOffset: 0.14, dashed: false, color: '#4c5259', roughness: 0.87, polyOffset: -3, usePbr: true, maxSegLen: 4.0, threeLane: true },
+      { kind: 'path', yOffset: 0.06, dashed: false, color: '#9c9689', roughness: 0.94, polyOffset: -1, usePbr: false, maxSegLen: 5.0, threeLane: false },
+      { kind: 'service', yOffset: 0.1, dashed: false, color: '#7e7b72', roughness: 0.92, polyOffset: -2, usePbr: true, maxSegLen: 5.0, threeLane: false },
+      { kind: 'local', yOffset: 0.14, dashed: false, color: '#5c6066', roughness: 0.88, polyOffset: -3, usePbr: true, maxSegLen: 4.0, threeLane: true },
       { kind: 'main', yOffset: 0.17, dashed: true, color: '#393e45', roughness: 0.84, polyOffset: -4, usePbr: true, maxSegLen: 4.0, threeLane: true },
     ];
 
@@ -675,6 +688,134 @@ export class RoadsAndWaterSystem {
         polygonOffsetFactor: s.polyOffset,
         polygonOffsetUnits: s.polyOffset,
       });
+
+      if (this.atmo) {
+        const atmoRef = this.atmo;
+        const isPath = s.kind === 'path';
+        const isMain = s.kind === 'main';
+        mat.customProgramCacheKey = () =>
+          isPath ? 'oc-road-path-v1' : 'oc-road-asphalt-v1';
+        mat.onBeforeCompile = (shader) => {
+          bindSharedUniforms(shader.uniforms, atmoRef, {
+            sunMap: true,
+            ortho: true,
+          });
+          if (!isPath) {
+            shader.uniforms.uRoadIsMain = { value: isMain ? 1.0 : 0.0 };
+            shader.uniforms.uRoadEdgeBlend = {
+              value: s.kind === 'service' ? 0.58 : s.kind === 'local' ? 0.24 : 0.0,
+            };
+            shader.uniforms.uRoadLift = {
+              value: s.kind === 'service' ? 1.48 : s.kind === 'local' ? 1.18 : 1.0,
+            };
+          }
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+varying vec2 vRoadUv;`
+            )
+            .replace(
+              '#include <worldpos_vertex>',
+              `#include <worldpos_vertex>
+vAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vAtmoWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+vRoadUv = uv;`
+            );
+
+          if (isPath) {
+            shader.fragmentShader = shader.fragmentShader
+              .replace(
+                '#include <common>',
+                `#include <common>
+uniform float uWetness;
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+varying vec2 vRoadUv;
+${ATMO_NOISE_GLSL}
+${ATMO_ORTHO_GLSL}
+${ATMO_SUNMAP_GLSL}`
+              )
+              .replace(
+                '#include <map_fragment>',
+                `#include <map_fragment>
+float camDP = length(vAtmoWorldPos - cameraPosition);
+float closeP = 1.0 - smoothstep(20.0, 95.0, camDP);
+float pebble = (atmoNoise2(vAtmoWorldPos.xz * 7.5) - 0.5) * 0.16 * closeP;
+float patchN = (atmoNoise2(vAtmoWorldPos.xz * 0.35) - 0.5) * 0.12;
+vec3 gravel = vec3(0.64, 0.62, 0.57) * (1.0 + pebble + patchN);
+// Softly blend outer 16% edges of park walkways into the real ground ortho!
+vec3 groundCol = sampleAerialOrtho(vAtmoWorldPos.xz);
+float edgeBlend = smoothstep(0.34, 0.50, abs(vRoadUv.x - 0.5));
+diffuseColor.rgb = mix(gravel, groundCol * 1.02, edgeBlend * 0.72);
+float vShadP = sampleVillageShadowFactor(vAtmoWorldPos, normalize(vAtmoWorldNorm));
+diffuseColor.rgb *= mix(vec3(0.72, 0.76, 0.84), vec3(1.0), vShadP);`
+              );
+          } else {
+            shader.fragmentShader = shader.fragmentShader
+              .replace(
+                '#include <common>',
+                `#include <common>
+uniform float uNight;
+uniform float uWetness;
+uniform float uRoadIsMain;
+uniform float uRoadEdgeBlend;
+uniform float uRoadLift;
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+varying vec2 vRoadUv;
+${ATMO_NOISE_GLSL}
+${ATMO_ORTHO_GLSL}
+${ATMO_SUNMAP_GLSL}`
+              )
+              .replace(
+                '#include <map_fragment>',
+                `#include <map_fragment>
+float camDR = length(vAtmoWorldPos - cameraPosition);
+float closeR = 1.0 - smoothstep(22.0, 90.0, camDR);
+// Two-scale mineral asphalt grain (OpenCities streetFragment)
+float grainR = (atmoNoise2(vAtmoWorldPos.xz * 8.5) - 0.5) * 0.12 * closeR + (atmoNoise2(vAtmoWorldPos.xz * 0.4) - 0.5) * 0.10;
+diffuseColor.rgb *= (1.0 + grainR) * uRoadLift;
+// Gutter / curb edge darkening on main road only
+float edgeOff = abs(vRoadUv.x - 0.5);
+if (uRoadIsMain > 0.5) {
+  diffuseColor.rgb *= 1.0 - 0.24 * smoothstep(0.36, 0.495, edgeOff);
+  float track = exp(-pow((edgeOff - 0.21) * 9.0, 2.0));
+  diffuseColor.rgb *= 1.0 - 0.09 * track;
+}
+// Slight wear on painted white markings so lines feel lived-in
+float rLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+if (rLum > 0.52 && uRoadIsMain > 0.5) {
+  float wear = 0.78 + 0.22 * atmoNoise2(vAtmoWorldPos.xz * 2.6);
+  diffuseColor.rgb *= wear;
+}
+// Softly blend outer edges of service driveways & local roads into underlying aerial ortho
+if (uRoadEdgeBlend > 0.01) {
+  vec3 roadGround = sampleAerialOrtho(vAtmoWorldPos.xz);
+  float edgeMask = smoothstep(0.30, 0.50, edgeOff);
+  diffuseColor.rgb = mix(diffuseColor.rgb, roadGround * 1.02, edgeMask * uRoadEdgeBlend);
+}
+// Warm pools of streetlamp light along DW 881 at night
+if (uRoadIsMain > 0.5 && uNight > 0.01) {
+  diffuseColor.rgb += diffuseColor.rgb * uNight * vec3(0.65, 0.42, 0.18) * (0.52 + 0.48 * cos(vRoadUv.y * 1.32));
+}
+float vShadR = sampleVillageShadowFactor(vAtmoWorldPos, normalize(vAtmoWorldNorm));
+diffuseColor.rgb *= mix(vec3(0.68, 0.72, 0.80), vec3(1.0), vShadR);`
+              )
+              .replace(
+                '#include <roughnessmap_fragment>',
+                `#include <roughnessmap_fragment>
+if (uWetness > 0.05) {
+  float puddle = smoothstep(0.42, 0.68, atmoNoise2(vAtmoWorldPos.xz * 0.28));
+  roughnessFactor = mix(roughnessFactor, 0.14, puddle * uWetness);
+}`
+              );
+          }
+        };
+      }
+
       this.roadMaterials.push(mat);
       this.roadBaseRoughness.push(s.roughness);
       const mesh = new THREE.Mesh(geom, mat);
@@ -780,33 +921,149 @@ export class RoadsAndWaterSystem {
       false
     );
 
-    const paverGeoms = [mainBuilt.pavers, indepRibbon].filter(
-      (g): g is THREE.BufferGeometry => g !== null
-    );
-    if (paverGeoms.length > 0) {
-      const mergedPavers = mergeGeometries(paverGeoms, false);
-      paverGeoms.forEach((g) => g.dispose());
-      if (mergedPavers) {
-        const paverPbr = loadSidewalkPBR();
-        const paverMat = new THREE.MeshStandardMaterial({
-          map: paverPbr.map,
-          color: new THREE.Color(0xe6e1d8),
-          normalMap: paverPbr.normalMap || null,
-          normalScale: new THREE.Vector2(1.15, 1.15),
-          roughnessMap: paverPbr.roughnessMap || null,
-          roughness: 0.84,
-          metalness: 0.04,
-          polygonOffset: true,
-          polygonOffsetFactor: -5,
-          polygonOffsetUnits: -5,
-        });
-        this.roadMaterials.push(paverMat);
-        this.roadBaseRoughness.push(0.84);
-        const paverMesh = new THREE.Mesh(mergedPavers, paverMat);
-        paverMesh.receiveShadow = true;
-        paverMesh.castShadow = true;
-        this.group.add(paverMesh);
+    const paverPbr = loadSidewalkPBR();
+    if (mainBuilt.pavers) {
+      const paverMat = new THREE.MeshStandardMaterial({
+        map: paverPbr.map,
+        color: new THREE.Color(0xbcb7ae),
+        normalMap: paverPbr.normalMap || null,
+        normalScale: new THREE.Vector2(1.0, 1.0),
+        roughnessMap: paverPbr.roughnessMap || null,
+        roughness: 0.88,
+        metalness: 0.02,
+        polygonOffset: true,
+        polygonOffsetFactor: -5,
+        polygonOffsetUnits: -5,
+      });
+      if (this.atmo) {
+        const atmoRef = this.atmo;
+        paverMat.customProgramCacheKey = () => 'oc-sidewalk-main';
+        paverMat.onBeforeCompile = (shader) => {
+          bindSharedUniforms(shader.uniforms, atmoRef, { sunMap: true, ortho: false });
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+varying vec2 vRoadUv;`
+            )
+            .replace(
+              '#include <worldpos_vertex>',
+              `#include <worldpos_vertex>
+vAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vAtmoWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+vRoadUv = uv;`
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+varying vec2 vRoadUv;
+${ATMO_NOISE_GLSL}
+${ATMO_SUNMAP_GLSL}`
+            )
+            .replace(
+              '#include <map_fragment>',
+              `#include <map_fragment>
+float camDS = length(vAtmoWorldPos - cameraPosition);
+float closeS = 1.0 - smoothstep(20.0, 88.0, camDS);
+vec2 slab = vRoadUv * vec2(2.0, 1.5);
+vec2 sf = fract(slab);
+float sVar = (atmoHash21(floor(slab)) - 0.5) * 0.08 * closeS;
+vec2 sPx = max(fwidth(slab), vec2(0.002));
+float jx = 1.0 - smoothstep(0.02, 0.02 + sPx.x * 1.3, min(sf.x, 1.0 - sf.x));
+float jy = 1.0 - smoothstep(0.02, 0.02 + sPx.y * 1.3, min(sf.y, 1.0 - sf.y));
+diffuseColor.rgb *= 1.0 + sVar - max(jx, jy) * 0.16 * closeS;
+float curbStrip = smoothstep(0.12, 0.02, vRoadUv.x);
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.64, 0.63, 0.60), curbStrip * 0.28);
+float vShadS = sampleVillageShadowFactor(vAtmoWorldPos, normalize(vAtmoWorldNorm));
+diffuseColor.rgb *= mix(vec3(0.70, 0.74, 0.82), vec3(1.0), vShadS);`
+            );
+        };
       }
+      this.roadMaterials.push(paverMat);
+      this.roadBaseRoughness.push(0.85);
+      const paverMesh = new THREE.Mesh(mainBuilt.pavers, paverMat);
+      paverMesh.receiveShadow = true;
+      paverMesh.castShadow = true;
+      this.group.add(paverMesh);
+    }
+
+    if (indepRibbon) {
+      // Softly blended natural mineral gravel / granite park walkways (no harsh brown ribbons!)
+      const parkPathMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0xc9c4b8),
+        roughness: 0.94,
+        metalness: 0.02,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      });
+      if (this.atmo) {
+        const atmoRef = this.atmo;
+        parkPathMat.customProgramCacheKey = () => 'oc-park-path';
+        parkPathMat.onBeforeCompile = (shader) => {
+          bindSharedUniforms(shader.uniforms, atmoRef, { sunMap: true, ortho: true });
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+varying vec2 vRoadUv;`
+            )
+            .replace(
+              '#include <worldpos_vertex>',
+              `#include <worldpos_vertex>
+vAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vAtmoWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+vRoadUv = uv;`
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+varying vec2 vRoadUv;
+${ATMO_NOISE_GLSL}
+${ATMO_ORTHO_GLSL}
+${ATMO_SUNMAP_GLSL}`
+            )
+            .replace(
+              '#include <map_fragment>',
+              `#include <map_fragment>
+float camDP = length(vAtmoWorldPos - cameraPosition);
+float closeP = 1.0 - smoothstep(18.0, 88.0, camDP);
+float pebble = (atmoNoise2(vAtmoWorldPos.xz * 7.2) - 0.5) * 0.14 * closeP;
+float patchN = (atmoNoise2(vAtmoWorldPos.xz * 0.30) - 0.5) * 0.10;
+vec3 mineral = vec3(0.67, 0.65, 0.60) * (1.0 + pebble + patchN);
+// Subtle flagstone/paver hint on Museum & park walkways
+vec2 stoneUv = vAtmoWorldPos.xz / 1.4;
+vec2 sf = fract(stoneUv);
+vec2 px = max(fwidth(stoneUv), vec2(0.002));
+float joint = max(
+  1.0 - smoothstep(0.02, 0.02 + px.x, min(sf.x, 1.0 - sf.x)),
+  1.0 - smoothstep(0.02, 0.02 + px.y, min(sf.y, 1.0 - sf.y))
+) * closeP;
+mineral *= 1.0 - joint * 0.11;
+// Softly blend outer 14% of width into real underlying grass/ortho
+vec3 groundCol = sampleAerialOrtho(vAtmoWorldPos.xz);
+float edgeBlend = smoothstep(0.36, 0.50, abs(vRoadUv.x - 0.5));
+diffuseColor.rgb = mix(mineral, groundCol * 1.01, edgeBlend * 0.68);
+float vShadP = sampleVillageShadowFactor(vAtmoWorldPos, normalize(vAtmoWorldNorm));
+diffuseColor.rgb *= mix(vec3(0.72, 0.76, 0.84), vec3(1.0), vShadP);`
+            );
+        };
+      }
+      this.roadMaterials.push(parkPathMat);
+      this.roadBaseRoughness.push(0.94);
+      const indepMesh = new THREE.Mesh(indepRibbon, parkPathMat);
+      indepMesh.receiveShadow = true;
+      this.group.add(indepMesh);
     }
 
     if (mainBuilt.curbs) {
@@ -923,13 +1180,54 @@ export class RoadsAndWaterSystem {
       map,
       bumpMap,
       bumpScale: 0.08,
+      color: new THREE.Color(0x3a647a),
       roughness: 0.14,
-      metalness: 0.32,
+      metalness: 0.34,
       transparent: true,
       opacity: 0.92,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     });
+    if (this.atmo) {
+      const atmoRef = this.atmo;
+      waterMat.customProgramCacheKey = () => 'oc-water-v1';
+      waterMat.onBeforeCompile = (shader) => {
+        bindSharedUniforms(shader.uniforms, atmoRef, { sunMap: false, ortho: false });
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>\nvarying vec3 vAtmoWorldPos;`
+          )
+          .replace(
+            '#include <worldpos_vertex>',
+            `#include <worldpos_vertex>\nvAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+uniform vec3 uHorizon;
+uniform vec3 uSunColor;
+uniform vec3 uSunDir;
+uniform float uTime;
+uniform float uStorm;
+varying vec3 vAtmoWorldPos;`
+          )
+          .replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+vec3 eyeW = normalize(cameraPosition - vAtmoWorldPos);
+float lowAngle = 1.0 - clamp(eyeW.y, 0.0, 1.0);
+float waveW = sin(vAtmoWorldPos.x * 0.14 + uTime * 0.8) * sin(vAtmoWorldPos.z * 0.22 - uTime * 1.1);
+vec3 baseWater = mix(diffuseColor.rgb, vec3(0.18, 0.33, 0.42), 0.55);
+baseWater += vec3(0.18, 0.21, 0.22) * smoothstep(0.55, 1.0, waveW) * 0.22;
+float fresW = pow(lowAngle, 3.0);
+baseWater = mix(baseWater, uHorizon * 0.96, clamp(0.15 + fresW * 0.62, 0.0, 0.72));
+float glintW = pow(max(dot(reflect(-eyeW, vec3(0.0, 1.0, 0.0)), normalize(uSunDir)), 0.0), 48.0);
+diffuseColor.rgb = baseWater + uSunColor * glintW * 0.45 * (1.0 - uStorm * 0.8);`
+          );
+      };
+    }
     this.waterMaterials.push(waterMat);
 
     if (waterGeom) {

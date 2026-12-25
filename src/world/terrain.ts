@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { QualityProfile } from '../config/quality';
 import { MarkowaData } from '../types';
 import { loadGrassPBRMaps } from './textures';
+import {
+  ATMO_NOISE_GLSL,
+  ATMO_SUNMAP_GLSL,
+  bindSharedUniforms,
+  SharedAtmosphereUniforms,
+} from './atmosphere';
 
 export function pointInPolygon(x: number, z: number, poly: [number, number][]): boolean {
   let inside = false;
@@ -75,6 +81,7 @@ export class TerrainSystem {
   private readonly demCols: number;
   private readonly demRows: number;
   private readonly profile: QualityProfile;
+  private readonly atmo?: SharedAtmosphereUniforms;
   private meshHeights: Float32Array | null = null;
   private meshSegs = 0;
   private surfaceLiftFn: ((x: number, z: number) => number) | null = null;
@@ -101,10 +108,12 @@ export class TerrainSystem {
     data: MarkowaData,
     maxAnisotropy: number,
     profile: QualityProfile,
-    demBuffer?: ArrayBuffer | null
+    demBuffer?: ArrayBuffer | null,
+    atmo?: SharedAtmosphereUniforms
   ) {
     this.data = data;
     this.profile = profile;
+    this.atmo = atmo;
     this.minX = data.elevation.minX;
     this.maxX = data.elevation.maxX;
     this.minZ = data.elevation.minZ;
@@ -566,59 +575,90 @@ export class TerrainSystem {
     this.hdTex.wrapT = THREE.ClampToEdgeWrapping;
     this.hdUniforms.uHdOrtho.value = this.hdTex;
 
+    // Publish ortho textures & bounds into shared atmosphere uniforms so roofs & paths can sample them
+    if (this.atmo) {
+      this.atmo.uOrthoBase.value = tex;
+      this.atmo.uOrthoBounds.value.set(
+        this.minX,
+        this.minZ,
+        this.maxX - this.minX,
+        this.maxZ - this.minZ
+      );
+      this.atmo.uHdOrtho.value = this.hdTex;
+    }
+
     this.terrainMat = new THREE.MeshStandardMaterial({
       map: tex,
       normalMap: grassMaps.normalMap,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      normalScale: new THREE.Vector2(0.82, 0.82),
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.02,
     });
     const hdUniforms = this.hdUniforms;
+    const atmoRef = this.atmo;
+    this.terrainMat.customProgramCacheKey = () => 'oc-terrain-v2';
     this.terrainMat.onBeforeCompile = (shader) => {
       shader.uniforms.uDetailMap = { value: grassMaps.detailMap };
       shader.uniforms.uHdOrtho = hdUniforms.uHdOrtho;
       shader.uniforms.uHdBounds = hdUniforms.uHdBounds;
       shader.uniforms.uHdReady = hdUniforms.uHdReady;
+      if (atmoRef) {
+        bindSharedUniforms(shader.uniforms, atmoRef, { sunMap: true, ortho: false });
+      }
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          `#include <common>\nvarying vec3 vTerrainWorldPos;`
+          `#include <common>
+varying vec3 vTerrainWorldPos;
+varying vec3 vAtmoWorldNorm;`
         )
         .replace(
-          '#include <project_vertex>',
-          `vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#include <project_vertex>`
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vAtmoWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
-           uniform sampler2D uDetailMap;
-           uniform sampler2D uHdOrtho;
-           uniform vec4 uHdBounds;
-           uniform float uHdReady;
-           varying vec3 vTerrainWorldPos;`
+uniform sampler2D uDetailMap;
+uniform sampler2D uHdOrtho;
+uniform vec4 uHdBounds;
+uniform float uHdReady;
+varying vec3 vTerrainWorldPos;
+varying vec3 vAtmoWorldNorm;
+${ATMO_NOISE_GLSL}
+${ATMO_SUNMAP_GLSL}`
         )
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
-           vec2 hdUv = (vTerrainWorldPos.xz - uHdBounds.xy) / uHdBounds.zw;
-           float edgeDist = min(min(hdUv.x, 1.0 - hdUv.x), min(hdUv.y, 1.0 - hdUv.y));
-           float hdMask = uHdReady * smoothstep(0.0, 0.08, edgeDist) * step(0.0, edgeDist);
-           if (hdMask > 0.001) {
-             vec3 hdCol = texture2D(uHdOrtho, vec2(hdUv.x, 1.0 - hdUv.y)).rgb;
-             diffuseColor.rgb = mix(diffuseColor.rgb, hdCol, hdMask);
-           }
-           float distCam = length(vTerrainWorldPos - cameraPosition);
-           float detailFade = 1.0 - smoothstep(18.0, 95.0, distCam);
-           vec3 detailNear = texture2D(uDetailMap, vTerrainWorldPos.xz * 0.22).rgb;
-           vec3 detailMacro = texture2D(uDetailMap, vTerrainWorldPos.xz * 0.045).rgb;
-           vec3 mixedDetail = mix(detailMacro, detailNear, 0.65);
-           float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-           float chroma = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) - min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
-           float grassMask = smoothstep(0.08, 0.26, lum) * (1.0 - smoothstep(0.55, 0.78, lum)) * smoothstep(0.015, 0.12, chroma + max(0.0, diffuseColor.g - diffuseColor.r));
-           vec3 lushGreen = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.84, 1.12, 0.80), 0.24 * grassMask);
-           diffuseColor.rgb = mix(lushGreen, lushGreen * (mixedDetail * 1.24 + vec3(0.28)), detailFade * 0.28);`
+vec2 hdUv = (vTerrainWorldPos.xz - uHdBounds.xy) / uHdBounds.zw;
+float edgeDist = min(min(hdUv.x, 1.0 - hdUv.x), min(hdUv.y, 1.0 - hdUv.y));
+float hdMask = uHdReady * smoothstep(0.0, 0.08, edgeDist) * step(0.0, edgeDist);
+if (hdMask > 0.001) {
+  vec3 hdCol = texture2D(uHdOrtho, vec2(hdUv.x, 1.0 - hdUv.y)).rgb;
+  diffuseColor.rgb = mix(diffuseColor.rgb, hdCol, hdMask);
+}
+float distCam = length(vTerrainWorldPos - cameraPosition);
+float detailFade = 1.0 - smoothstep(22.0, 110.0, distCam);
+vec3 detailNear = texture2D(uDetailMap, vTerrainWorldPos.xz * 0.22).rgb;
+vec3 detailMacro = texture2D(uDetailMap, vTerrainWorldPos.xz * 0.045).rgb;
+vec3 mixedDetail = mix(detailMacro, detailNear, 0.65);
+float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+float chroma = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) - min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
+float grassMask = smoothstep(0.08, 0.26, lum) * (1.0 - smoothstep(0.55, 0.78, lum)) * smoothstep(0.015, 0.12, chroma + max(0.0, diffuseColor.g - diffuseColor.r));
+// Calm natural Podkarpackie summer greens (OpenCities palette)
+vec3 lushGreen = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.90, 1.06, 0.86), 0.20 * grassMask);
+// Multi-scale organic grass & soil grain fading smoothly with distance
+float microGrass = (atmoNoise2(vTerrainWorldPos.xz * 2.8) - 0.5) * 0.22 + (atmoNoise2(vTerrainWorldPos.xz * 0.65) - 0.5) * 0.16;
+lushGreen *= 1.0 + grassMask * microGrass * detailFade;
+diffuseColor.rgb = mix(lushGreen, lushGreen * (mixedDetail * 1.18 + vec3(0.32)), detailFade * 0.22);
+// Global village sun map shadow beyond CSM range with subtle cool sky shadow tint
+float vShadT = sampleVillageShadowFactor(vTerrainWorldPos, normalize(vAtmoWorldNorm));
+diffuseColor.rgb *= mix(vec3(0.68, 0.72, 0.80), vec3(1.0), vShadT);`
         );
     };
 
@@ -777,6 +817,10 @@ export class TerrainSystem {
         cfg.tileSize * 2
       );
       this.hdUniforms.uHdReady.value = 1.0;
+      if (this.atmo) {
+        this.atmo.uHdBounds.value.copy(this.hdUniforms.uHdBounds.value);
+        this.atmo.uHdReady.value = 1.0;
+      }
       this.currentHdAnchor = key;
       this.hdPendingAnchor = '';
     });

@@ -8,6 +8,7 @@ import {
   WeatherType,
 } from '../types';
 import { LocationPlaque } from '../world/locationResolver';
+import { InspectedEntity } from '../world/buildingInspector';
 import { pointInPolygon } from '../world/terrain';
 import {
   speakPolish,
@@ -30,6 +31,7 @@ export interface HudCallbacks {
   onTourStopChange: (stopIndex: number) => void;
   onStopTour: () => void;
   onCycleQuality: () => void;
+  onClearSelection?: () => void;
 }
 
 const LANDMARK_PHOTOS: Record<string, { src: string; caption: string }> = {
@@ -154,6 +156,15 @@ export class HudSystem {
   private readonly storyTitleEl: HTMLElement;
   private readonly storyBodyEl: HTMLElement;
   private readonly storyMetaEl: HTMLElement;
+  private readonly inspectorCardEl: HTMLElement;
+  private readonly inspectorBadgeEl: HTMLElement;
+  private readonly inspectorTitleEl: HTMLElement;
+  private readonly inspectorSubtitleEl: HTMLElement;
+  private readonly inspectorHamletEl: HTMLElement;
+  private readonly inspectorStatsEl: HTMLElement;
+  private readonly inspectorDescEl: HTMLElement;
+  private readonly inspectorStoryBtn: HTMLButtonElement;
+  private inspectedEntity: InspectedEntity | null = null;
   private readonly minimapWrapEl: HTMLElement;
   private readonly minimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D;
@@ -376,6 +387,22 @@ export class HudSystem {
         </div>
       </div>
 
+      <aside class="inspector-card glass-panel hud-interactive" id="inspector-card" style="display:none;" aria-live="polite">
+        <div class="inspector-top">
+          <span class="era-badge" id="inspector-badge">Zabudowa Markowej</span>
+          <button class="inspector-close" id="inspector-close" aria-label="Zamknij kartę budynku">✕</button>
+        </div>
+        <h3 class="inspector-title" id="inspector-title">Markowa 1</h3>
+        <div class="inspector-subtitle" id="inspector-subtitle">Dom mieszkalny</div>
+        <div class="inspector-hamlet" id="inspector-hamlet">Folwarczne (Centrum)</div>
+        <div class="inspector-stats" id="inspector-stats"></div>
+        <p class="inspector-desc" id="inspector-desc" style="display:none;"></p>
+        <div class="inspector-actions">
+          <button class="mini-btn primary" id="inspector-go-btn">Podejdź tutaj</button>
+          <button class="mini-btn" id="inspector-story-btn" style="display:none;">Pełna historia</button>
+        </div>
+      </aside>
+
       <div class="story-modal-backdrop hud-interactive" id="story-modal">
         <div class="story-modal">
           <div class="story-photo-wrap" id="story-photo-wrap" style="display:none;">
@@ -455,6 +482,14 @@ export class HudSystem {
     this.storyTitleEl = root.querySelector('#story-title')!;
     this.storyBodyEl = root.querySelector('#story-body')!;
     this.storyMetaEl = root.querySelector('#story-meta')!;
+    this.inspectorCardEl = root.querySelector('#inspector-card')!;
+    this.inspectorBadgeEl = root.querySelector('#inspector-badge')!;
+    this.inspectorTitleEl = root.querySelector('#inspector-title')!;
+    this.inspectorSubtitleEl = root.querySelector('#inspector-subtitle')!;
+    this.inspectorHamletEl = root.querySelector('#inspector-hamlet')!;
+    this.inspectorStatsEl = root.querySelector('#inspector-stats')!;
+    this.inspectorDescEl = root.querySelector('#inspector-desc')!;
+    this.inspectorStoryBtn = root.querySelector('#inspector-story-btn')!;
     this.minimapWrapEl = root.querySelector('#minimap-wrap')!;
     this.minimapCanvas = root.querySelector('#minimap-canvas')!;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
@@ -957,6 +992,22 @@ export class HudSystem {
 
     root.querySelector('#btn-close-story')!.addEventListener('click', () => this.closeStory());
 
+    root.querySelector('#inspector-close')!.addEventListener('click', () => {
+      this.hideInspectedEntity();
+      this.callbacks.onClearSelection?.();
+    });
+    root.querySelector('#inspector-go-btn')!.addEventListener('click', () => {
+      if (!this.inspectedEntity) return;
+      const e = this.inspectedEntity;
+      this.callbacks.onTeleportCoords(e.spawnX, e.spawnZ, e.worldX, e.worldZ);
+      if (e.landmark) this.markDiscovered(e.landmark);
+    });
+    this.inspectorStoryBtn.addEventListener('click', () => {
+      if (this.inspectedEntity?.landmark) {
+        this.openStory(this.inspectedEntity.landmark);
+      }
+    });
+
     // Mobile touch D-pad & altitude buttons
     const activeTouchKeys = new Set<string>();
     const emitVirtual = () => {
@@ -1214,10 +1265,52 @@ export class HudSystem {
         this.toggleMinimapExpanded();
       } else if (e.code === 'Escape') {
         if (this.isStoryOpen) this.closeStory();
-        else if (this.isMinimapExpanded) this.toggleMinimapExpanded(false);
+        else if (this.inspectedEntity) {
+          this.hideInspectedEntity();
+          this.callbacks.onClearSelection?.();
+        } else if (this.isMinimapExpanded) this.toggleMinimapExpanded(false);
         else if (this.isGuideOpen) this.toggleGuide(false);
       }
     });
+  }
+
+  public showInspectedEntity(entity: InspectedEntity): void {
+    this.inspectedEntity = entity;
+    this.inspectorBadgeEl.textContent = entity.categoryLabel;
+    this.inspectorTitleEl.textContent = entity.title;
+    this.inspectorSubtitleEl.textContent = entity.subtitle;
+    this.inspectorHamletEl.textContent = `Część wsi: ${entity.hamlet}`;
+
+    if (entity.kind === 'building') {
+      this.inspectorStatsEl.style.display = 'grid';
+      this.inspectorStatsEl.innerHTML = `
+        <div class="insp-stat"><span>Wysokość</span><strong>${entity.heightMeters ?? '-'} m</strong></div>
+        <div class="insp-stat"><span>Powierzchnia</span><strong>${entity.areaM2 ?? '-'} m²</strong></div>
+        <div class="insp-stat"><span>Dach / Kond.</span><strong>${entity.roofLabel ?? '-'} • ${entity.levels ?? 1}</strong></div>
+        <div class="insp-stat"><span>Teren</span><strong>${entity.elevationMeters} m n.p.m.</strong></div>
+      `;
+    } else {
+      this.inspectorStatsEl.style.display = 'grid';
+      this.inspectorStatsEl.innerHTML = `
+        <div class="insp-stat"><span>Teren</span><strong>${entity.elevationMeters} m n.p.m.</strong></div>
+        <div class="insp-stat"><span>Kategoria</span><strong>${entity.categoryLabel}</strong></div>
+      `;
+    }
+
+    if (entity.description) {
+      this.inspectorDescEl.textContent = entity.description;
+      this.inspectorDescEl.style.display = 'block';
+    } else {
+      this.inspectorDescEl.style.display = 'none';
+    }
+
+    this.inspectorStoryBtn.style.display = entity.landmark ? 'inline-flex' : 'none';
+    this.inspectorCardEl.style.display = 'block';
+  }
+
+  public hideInspectedEntity(): void {
+    this.inspectedEntity = null;
+    this.inspectorCardEl.style.display = 'none';
   }
 
   private updateCameraLabel(isFirstPerson: boolean): void {

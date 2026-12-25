@@ -20,6 +20,7 @@ import { TreesSystem } from './world/trees';
 import { LandmarksSystem } from './world/landmarks';
 import { PlacesSystem } from './world/places';
 import { LocationResolver } from './world/locationResolver';
+import { BuildingInspector } from './world/buildingInspector';
 import { LivingWorldSystem } from './world/livingWorld';
 import { buildTours, TourTrailSystem } from './world/tourSystem';
 import { SkyAndLightingSystem } from './world/skyAndLighting';
@@ -92,7 +93,7 @@ async function bootstrap(): Promise<void> {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.02;
+  renderer.toneMappingExposure = 0.98;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
@@ -128,16 +129,18 @@ async function bootstrap(): Promise<void> {
   }
 
   const sky = new SkyAndLightingSystem(scene, renderer, camera, quality);
+  const atmo = sky.sharedUniforms;
   const terrain = new TerrainSystem(
     data,
     renderer.capabilities.getMaxAnisotropy(),
     quality,
-    demBuf
+    demBuf,
+    atmo
   );
   scene.add(terrain.group);
 
   loader.setProgress(65, 'Układanie dróg, mostków nad Markówką i realnych dachów LoD2...');
-  const roadsAndWater = new RoadsAndWaterSystem(data, terrain);
+  const roadsAndWater = new RoadsAndWaterSystem(data, terrain, atmo);
   terrain.setSurfaceLiftProvider((x, z) => roadsAndWater.getSurfaceLiftAt(x, z));
   scene.add(roadsAndWater.group);
 
@@ -147,17 +150,17 @@ async function bootstrap(): Promise<void> {
   const fences = new FencesSystem(data, terrain);
   scene.add(fences.group);
 
-  const buildings = new BuildingsSystem(data, terrain, lod2Buf);
+  const buildings = new BuildingsSystem(data, terrain, lod2Buf, atmo);
   scene.add(buildings.group);
 
   loader.setProgress(82, 'Budowa 3 szkół, piekarni, upraw rolnych i ożywianie wsi...');
-  const landmarks = new LandmarksSystem(data, terrain, buildings.collision);
+  const landmarks = new LandmarksSystem(data, terrain, buildings.collision, atmo);
   scene.add(landmarks.group);
 
-  const places = new PlacesSystem(data, terrain, buildings.collision);
+  const places = new PlacesSystem(data, terrain, buildings.collision, atmo);
   scene.add(places.group);
 
-  const trees = new TreesSystem(data, terrain, quality);
+  const trees = new TreesSystem(data, terrain, quality, atmo);
   scene.add(trees.group);
 
   const crops = new CropsSystem(data, terrain, quality);
@@ -171,6 +174,8 @@ async function bootstrap(): Promise<void> {
   scene.add(livingWorld.group);
 
   const locationResolver = new LocationResolver(data);
+  const buildingInspector = new BuildingInspector(data, terrain, locationResolver);
+  scene.add(buildingInspector.selectionGroup);
   const soundscape = new SpatialSoundscape(data.waterways);
 
   let hud: HudSystem;
@@ -185,6 +190,8 @@ async function bootstrap(): Promise<void> {
 
   // Patch all lit scene materials (world + player models) for CSM
   sky.setupSceneMaterials(scene);
+  // Bake global village sun shadow map once (and auto-rebake when time of day changes)
+  sky.bakeVillageSunMap([buildings.group, landmarks.group, places.group]);
 
   const churchLm = data.landmarks.find((l) => l.id === 'kosciol-sw-doroty') || data.landmarks[0];
   player.teleportTo(
@@ -257,10 +264,53 @@ async function bootstrap(): Promise<void> {
         saveQualityTier(next);
         window.location.reload();
       },
+      onClearSelection: () => {
+        buildingInspector.clearSelection();
+      },
     },
     tours,
     quality.label
   );
+
+  // Clean click-to-inspect building handler (zero conflict with camera drag or right-click)
+  let pickDownX = 0;
+  let pickDownY = 0;
+  let pickDownTime = 0;
+  let pickArmed = false;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button === 0 && !document.pointerLockElement) {
+      pickArmed = true;
+      pickDownX = e.clientX;
+      pickDownY = e.clientY;
+      pickDownTime = performance.now();
+    } else {
+      pickArmed = false;
+    }
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!pickArmed || e.button !== 0 || document.pointerLockElement) {
+      pickArmed = false;
+      return;
+    }
+    pickArmed = false;
+    const moved = Math.hypot(e.clientX - pickDownX, e.clientY - pickDownY);
+    const dtClick = performance.now() - pickDownTime;
+    if (moved < 5 && dtClick < 300) {
+      const rect = canvas.getBoundingClientRect();
+      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const picked = buildingInspector.pick(ndcX, ndcY, camera, [
+        landmarks.group,
+        places.group,
+        buildings.group,
+      ]);
+      if (picked) {
+        hud.showInspectedEntity(picked);
+      } else {
+        hud.hideInspectedEntity();
+      }
+    }
+  });
 
   window.addEventListener('resize', () => {
     const w = window.innerWidth;

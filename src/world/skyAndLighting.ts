@@ -3,10 +3,15 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { QualityProfile } from '../config/quality';
 import { TimeOfDay, WeatherType } from '../types';
+import {
+  createSharedAtmosphereUniforms,
+  SharedAtmosphereUniforms,
+} from './atmosphere';
 
 export interface MoodConfig {
   label: string;
   skyTop: number;
+  skyMid: number;
   skyHorizon: number;
   fogColor: number;
   fogDensity: number;
@@ -20,6 +25,7 @@ export interface MoodConfig {
   cloudColor: number;
   cloudOpacity: number;
   starIntensity: number;
+  sunMapDark: number;
 }
 
 export interface WeatherConfig {
@@ -29,6 +35,7 @@ export interface WeatherConfig {
   cloudOpacityAdd: number;
   cloudTint: number;
   wetness: number;
+  storm: number;
   isRain: boolean;
   isAutumn: boolean;
 }
@@ -36,71 +43,79 @@ export interface WeatherConfig {
 const MOODS: Record<TimeOfDay, MoodConfig> = {
   afternoon: {
     label: 'Popołudnie',
-    skyTop: 0x3675be,
-    skyHorizon: 0xdbe9f4,
-    fogColor: 0xcfe1ee,
-    fogDensity: 0.0005,
-    sunColor: 0xfff3dc,
-    sunIntensity: 2.35,
-    sunPos: [95, 130, 75],
-    hemiSky: 0x99c8f0,
-    hemiGround: 0x5c6b43,
-    hemiIntensity: 0.85,
-    nightGlow: 0.05,
-    cloudColor: 0xffffff,
-    cloudOpacity: 0.65,
+    skyTop: 0x4a80b4,
+    skyMid: 0x9dbfd6,
+    skyHorizon: 0xecdcc6,
+    fogColor: 0xe6d8c5,
+    fogDensity: 0.00032,
+    sunColor: 0xffe9c7,
+    sunIntensity: 2.25,
+    sunPos: [-115, 95, 88],
+    hemiSky: 0x9cc0e2,
+    hemiGround: 0x5d674a,
+    hemiIntensity: 0.78,
+    nightGlow: 0.0,
+    cloudColor: 0xfff8ee,
+    cloudOpacity: 0.5,
     starIntensity: 0.0,
+    sunMapDark: 0.36,
   },
   morning: {
     label: 'Poranek',
-    skyTop: 0x5087c4,
-    skyHorizon: 0xf9e2c4,
-    fogColor: 0xeddcc8,
-    fogDensity: 0.00066,
-    sunColor: 0xffd7a3,
-    sunIntensity: 2.0,
-    sunPos: [140, 68, -45],
-    hemiSky: 0xb7d4f2,
-    hemiGround: 0x556448,
-    hemiIntensity: 0.82,
-    nightGlow: 0.15,
-    cloudColor: 0xfff0db,
-    cloudOpacity: 0.56,
+    skyTop: 0x6b8fbd,
+    skyMid: 0xd9b7bd,
+    skyHorizon: 0xf7cfa6,
+    fogColor: 0xf0cfb0,
+    fogDensity: 0.00046,
+    sunColor: 0xffd5a2,
+    sunIntensity: 1.95,
+    sunPos: [135, 64, 46],
+    hemiSky: 0xc2d2ea,
+    hemiGround: 0x585c4b,
+    hemiIntensity: 0.78,
+    nightGlow: 0.12,
+    cloudColor: 0xffeedd,
+    cloudOpacity: 0.48,
     starIntensity: 0.0,
+    sunMapDark: 0.32,
   },
   sunset: {
     label: 'Zachód słońca',
-    skyTop: 0x2c3766,
-    skyHorizon: 0xf28b50,
-    fogColor: 0xd98761,
-    fogDensity: 0.0007,
-    sunColor: 0xff934f,
-    sunIntensity: 1.9,
-    sunPos: [-145, 38, 55],
-    hemiSky: 0xe68b6c,
-    hemiGround: 0x3c342b,
+    skyTop: 0x39507f,
+    skyMid: 0xc08791,
+    skyHorizon: 0xf3a265,
+    fogColor: 0xe29f6d,
+    fogDensity: 0.00048,
+    sunColor: 0xff9b5e,
+    sunIntensity: 1.85,
+    sunPos: [-145, 42, 48],
+    hemiSky: 0xd9998a,
+    hemiGround: 0x453a31,
     hemiIntensity: 0.68,
-    nightGlow: 0.72,
-    cloudColor: 0xffb182,
-    cloudOpacity: 0.62,
+    nightGlow: 0.65,
+    cloudColor: 0xffb98f,
+    cloudOpacity: 0.54,
     starIntensity: 0.0,
+    sunMapDark: 0.34,
   },
   night: {
     label: 'Noc podkarpacka',
-    skyTop: 0x070d1d,
-    skyHorizon: 0x192842,
-    fogColor: 0x132036,
-    fogDensity: 0.0008,
-    sunColor: 0x99b8eb,
-    sunIntensity: 0.6,
-    sunPos: [-70, 120, -60],
-    hemiSky: 0x304973,
-    hemiGround: 0x151b1a,
-    hemiIntensity: 0.52,
+    skyTop: 0x050a17,
+    skyMid: 0x0c1630,
+    skyHorizon: 0x1d2943,
+    fogColor: 0x121d33,
+    fogDensity: 0.00056,
+    sunColor: 0x8ea9d8,
+    sunIntensity: 0.52,
+    sunPos: [-70, 115, 65],
+    hemiSky: 0x2b4166,
+    hemiGround: 0x14181e,
+    hemiIntensity: 0.48,
     nightGlow: 1.0,
-    cloudColor: 0x293b5c,
-    cloudOpacity: 0.25,
+    cloudColor: 0x22304d,
+    cloudOpacity: 0.2,
     starIntensity: 1.0,
+    sunMapDark: 0.22,
   },
 };
 
@@ -112,36 +127,40 @@ const WEATHERS: Record<WeatherType, WeatherConfig> = {
     cloudOpacityAdd: 0.0,
     cloudTint: 0xffffff,
     wetness: 0.0,
+    storm: 0.0,
     isRain: false,
     isAutumn: false,
   },
   mist: {
     label: 'Mgła w dolinie',
-    fogMult: 2.35,
-    sunMult: 0.78,
+    fogMult: 2.25,
+    sunMult: 0.8,
     cloudOpacityAdd: 0.16,
     cloudTint: 0xe2e8f0,
-    wetness: 0.25,
+    wetness: 0.22,
+    storm: 0.38,
     isRain: false,
     isAutumn: false,
   },
   rain: {
     label: 'Deszcz',
     fogMult: 1.75,
-    sunMult: 0.52,
+    sunMult: 0.54,
     cloudOpacityAdd: 0.3,
-    cloudTint: 0x7b8896,
+    cloudTint: 0x8894a0,
     wetness: 1.0,
+    storm: 0.82,
     isRain: true,
     isAutumn: false,
   },
   autumn: {
     label: 'Złota jesień',
-    fogMult: 0.92,
-    sunMult: 1.08,
-    cloudOpacityAdd: -0.1,
+    fogMult: 0.96,
+    sunMult: 1.06,
+    cloudOpacityAdd: -0.08,
     cloudTint: 0xffe8c2,
     wetness: 0.0,
+    storm: 0.0,
     isRain: false,
     isAutumn: true,
   },
@@ -151,7 +170,10 @@ export class SkyAndLightingSystem {
   public readonly csm: CSM;
   public readonly hemiLight: THREE.HemisphereLight;
   public readonly skyMesh: THREE.Mesh;
+  public readonly sharedUniforms: SharedAtmosphereUniforms;
   private readonly scene: THREE.Scene;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly profile: QualityProfile;
   private readonly skyMat: THREE.ShaderMaterial;
   private readonly rainInst: THREE.InstancedMesh;
   private readonly rainOffsets: Float32Array;
@@ -161,9 +183,14 @@ export class SkyAndLightingSystem {
   private readonly hookIds = new WeakMap<Function, number>();
   private nextHookId = 1;
 
+  private sunMapTarget: THREE.WebGLRenderTarget | null = null;
+  private sunMapDepthMat: THREE.MeshDepthMaterial | null = null;
+  private sunMapCamera: THREE.OrthographicCamera | null = null;
+  private sunMapOccluders: THREE.Object3D[] = [];
+
   private currentMood: TimeOfDay = 'afternoon';
   private currentWeather: WeatherType = 'clear';
-  private sunOffset = new THREE.Vector3(95, 130, 75);
+  private sunOffset = new THREE.Vector3(-115, 95, 88);
 
   constructor(
     scene: THREE.Scene,
@@ -172,15 +199,22 @@ export class SkyAndLightingSystem {
     profile: QualityProfile
   ) {
     this.scene = scene;
+    this.renderer = renderer;
+    this.profile = profile;
+    this.sharedUniforms = createSharedAtmosphereUniforms(profile.shadowMaxFar);
 
     // PMREM environment reflection for realistic water, glass & metal sheen
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTex;
-    scene.environmentIntensity = 0.32;
+    scene.environmentIntensity = 0.28;
     pmrem.dispose();
 
-    this.hemiLight = new THREE.HemisphereLight(0x99c8f0, 0x5c6b43, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(
+      MOODS.afternoon.hemiSky,
+      MOODS.afternoon.hemiGround,
+      MOODS.afternoon.hemiIntensity
+    );
     scene.add(this.hemiLight);
 
     // Cascaded Shadow Maps scaled cleanly to the active quality profile
@@ -190,8 +224,8 @@ export class SkyAndLightingSystem {
       mode: 'practical',
       parent: scene,
       shadowMapSize: profile.shadowMapSize,
-      lightDirection: new THREE.Vector3(-95, -130, -75).normalize(),
-      lightIntensity: 2.35,
+      lightDirection: new THREE.Vector3(115, -95, -88).normalize(),
+      lightIntensity: MOODS.afternoon.sunIntensity,
       camera,
       shadowBias: -0.0004,
       lightNear: 1,
@@ -206,12 +240,14 @@ export class SkyAndLightingSystem {
       depthWrite: false,
       uniforms: {
         topColor: { value: new THREE.Color(MOODS.afternoon.skyTop) },
+        midColor: { value: new THREE.Color(MOODS.afternoon.skyMid) },
         bottomColor: { value: new THREE.Color(MOODS.afternoon.skyHorizon) },
-        sunDir: { value: new THREE.Vector3(0.5, 0.6, 0.4).normalize() },
-        sunColor: { value: new THREE.Color(0xfff3dc) },
-        cloudColor: { value: new THREE.Color(0xffffff) },
-        cloudOpacity: { value: 0.65 },
+        sunDir: { value: new THREE.Vector3(-115, 95, 88).normalize() },
+        sunColor: { value: new THREE.Color(MOODS.afternoon.sunColor) },
+        cloudColor: { value: new THREE.Color(MOODS.afternoon.cloudColor) },
+        cloudOpacity: { value: MOODS.afternoon.cloudOpacity },
         starIntensity: { value: 0.0 },
+        uStorm: { value: 0.0 },
         uTime: { value: 0.0 },
       },
       vertexShader: `
@@ -224,12 +260,14 @@ export class SkyAndLightingSystem {
       `,
       fragmentShader: `
         uniform vec3 topColor;
+        uniform vec3 midColor;
         uniform vec3 bottomColor;
         uniform vec3 sunDir;
         uniform vec3 sunColor;
         uniform vec3 cloudColor;
         uniform float cloudOpacity;
         uniform float starIntensity;
+        uniform float uStorm;
         uniform float uTime;
         varying vec3 vWorldPos;
 
@@ -263,34 +301,40 @@ export class SkyAndLightingSystem {
 
         void main() {
           vec3 dir = normalize(vWorldPos - cameraPosition);
-          float h = clamp(dir.y * 0.95 + 0.08, 0.0, 1.0);
-          vec3 col = mix(bottomColor, topColor, pow(h, 0.65));
+          float up = dir.y;
+          vec3 midMix = mix(midColor, bottomColor * 0.90, uStorm * 0.85);
+          vec3 topMix = mix(topColor, bottomColor * 0.72, uStorm * 0.85);
+          vec3 col = mix(bottomColor, midMix, smoothstep(-0.01, 0.16, up));
+          col = mix(col, topMix, smoothstep(0.10, 0.46, up));
 
           float sunDot = max(dot(dir, normalize(sunDir)), 0.0);
-          col += sunColor * (pow(sunDot, 220.0) * 0.95 + pow(sunDot, 14.0) * 0.16);
+          col += sunColor * (pow(sunDot, 160.0) * 0.65 + pow(sunDot, 10.0) * 0.14) * (1.0 - uStorm * 0.85);
 
-          if (dir.y > 0.015) {
-            vec2 cloudUV = dir.xz / (dir.y + 0.18) * 1.15;
-            cloudUV += vec2(uTime * 0.008, uTime * 0.003);
+          if (up > 0.015) {
+            vec2 cloudUV = dir.xz / (up + 0.19) * 1.1;
+            cloudUV += vec2(uTime * 0.007, uTime * 0.0025);
             float n = fbm(cloudUV);
-            float cloudMask = smoothstep(0.47, 0.77, n);
-            float horizonFade = smoothstep(0.015, 0.20, dir.y);
-            float sunHighlight = pow(sunDot, 4.0) * 0.22;
+            float cloudMask = smoothstep(0.50, 0.80, n);
+            float horizonFade = smoothstep(0.02, 0.22, up);
+            float sunHighlight = pow(sunDot, 4.0) * 0.18 * (1.0 - uStorm * 0.7);
             vec3 cLit = cloudColor + sunColor * sunHighlight;
-            col = mix(col, cLit, cloudMask * horizonFade * clamp(cloudOpacity, 0.0, 0.95));
+            col = mix(col, cLit, cloudMask * horizonFade * clamp(cloudOpacity, 0.0, 0.92));
           }
 
-          if (starIntensity > 0.01 && dir.y > 0.04) {
-            vec2 starGrid = dir.xz / (dir.y + 0.45) * 145.0;
+          if (starIntensity > 0.01 && up > 0.04) {
+            vec2 starGrid = dir.xz / (up + 0.45) * 155.0;
             vec2 starCell = floor(starGrid);
             float sVal = hash21(starCell);
-            if (sVal > 0.985) {
+            if (sVal > 0.986) {
               float dStar = length(fract(starGrid) - 0.5);
-              float starShape = smoothstep(0.22, 0.04, dStar);
-              float twinkle = 0.65 + 0.35 * sin(uTime * 2.5 + sVal * 90.0);
-              col += vec3(0.92, 0.96, 1.0) * starIntensity * starShape * twinkle * smoothstep(0.04, 0.25, dir.y);
+              float starShape = smoothstep(0.20, 0.04, dStar);
+              float twinkle = 0.7 + 0.3 * sin(uTime * 2.2 + sVal * 90.0);
+              col += vec3(0.88, 0.93, 1.0) * starIntensity * starShape * twinkle * smoothstep(0.04, 0.25, up);
             }
           }
+
+          // Subtle screen-space dithering eliminates gradient banding
+          col += (hash21(gl_FragCoord.xy) - 0.5) / 140.0;
 
           gl_FragColor = vec4(col, 1.0);
         }
@@ -327,35 +371,50 @@ export class SkyAndLightingSystem {
     const w = WEATHERS[this.currentWeather];
 
     const cTop = new THREE.Color(m.skyTop);
+    const cMid = new THREE.Color(m.skyMid);
     const cHor = new THREE.Color(m.skyHorizon);
     const cFog = new THREE.Color(m.fogColor);
     const cCloud = new THREE.Color(m.cloudColor).lerp(
       new THREE.Color(w.cloudTint),
-      w.isRain ? 0.82 : 0.35
+      w.isRain ? 0.8 : 0.3
     );
 
     if (w.isRain) {
-      cTop.lerp(new THREE.Color(0x475569), 0.65);
-      cHor.lerp(new THREE.Color(0x64748b), 0.65);
-      cFog.lerp(new THREE.Color(0x64748b), 0.58);
+      cTop.lerp(new THREE.Color(0x52606e), 0.62);
+      cMid.lerp(new THREE.Color(0x7c8792), 0.58);
+      cHor.lerp(new THREE.Color(0x9aa3ab), 0.55);
+      cFog.lerp(new THREE.Color(0x88939d), 0.55);
     } else if (w.isAutumn) {
-      cHor.lerp(new THREE.Color(0xf6d5a8), 0.25);
-      cFog.lerp(new THREE.Color(0xecd4b4), 0.2);
+      cHor.lerp(new THREE.Color(0xf4d4ab), 0.28);
+      cFog.lerp(new THREE.Color(0xeed4b5), 0.24);
     }
 
     this.skyMat.uniforms.topColor.value.copy(cTop);
+    this.skyMat.uniforms.midColor.value.copy(cMid);
     this.skyMat.uniforms.bottomColor.value.copy(cHor);
     this.skyMat.uniforms.sunColor.value.setHex(m.sunColor);
     this.skyMat.uniforms.cloudColor.value.copy(cCloud);
     this.skyMat.uniforms.cloudOpacity.value = THREE.MathUtils.clamp(
       m.cloudOpacity + w.cloudOpacityAdd,
       0.1,
-      0.95
+      0.92
     );
     this.skyMat.uniforms.starIntensity.value = w.isRain ? 0 : m.starIntensity;
+    this.skyMat.uniforms.uStorm.value = w.storm;
 
     this.sunOffset.set(m.sunPos[0], m.sunPos[1], m.sunPos[2]);
     this.skyMat.uniforms.sunDir.value.copy(this.sunOffset).normalize();
+
+    // Sync shared atmosphere uniforms across all shaders
+    this.sharedUniforms.uSunDir.value.copy(this.sunOffset).normalize();
+    this.sharedUniforms.uSkyTop.value.copy(cTop);
+    this.sharedUniforms.uSkyMid.value.copy(cMid);
+    this.sharedUniforms.uHorizon.value.copy(cHor);
+    this.sharedUniforms.uSunColor.value.setHex(m.sunColor);
+    this.sharedUniforms.uNight.value = m.nightGlow;
+    this.sharedUniforms.uStorm.value = w.storm;
+    this.sharedUniforms.uWetness.value = w.wetness;
+    this.sharedUniforms.uSunMapDark.value = m.sunMapDark;
 
     // CSM lightDirection points FROM sun TO ground
     this.csm.lightDirection.copy(this.sunOffset).negate().normalize();
@@ -369,9 +428,100 @@ export class SkyAndLightingSystem {
     this.hemiLight.groundColor.setHex(m.hemiGround);
     this.hemiLight.intensity = m.hemiIntensity * (w.isRain ? 0.85 : 1.0);
 
-    this.scene.environmentIntensity = this.currentMood === 'night' ? 0.12 : w.isRain ? 0.42 : 0.32;
+    this.scene.environmentIntensity =
+      this.currentMood === 'night' ? 0.12 : w.isRain ? 0.36 : 0.28;
     this.scene.fog = new THREE.FogExp2(cFog.getHex(), m.fogDensity * w.fogMult);
     this.rainInst.visible = w.isRain;
+
+    if (this.sunMapOccluders.length > 0) {
+      this.bakeVillageSunMap(this.sunMapOccluders);
+    }
+  }
+
+  public bakeVillageSunMap(occluders: THREE.Object3D[]): void {
+    this.sunMapOccluders = occluders;
+    if (occluders.length === 0) return;
+
+    if (!this.sunMapTarget) {
+      const size = this.profile.tier === 'low' ? 1024 : 2048;
+      const depthTex = new THREE.DepthTexture(size, size);
+      depthTex.type = THREE.UnsignedIntType;
+      depthTex.format = THREE.DepthFormat;
+      depthTex.minFilter = THREE.NearestFilter;
+      depthTex.magFilter = THREE.NearestFilter;
+      depthTex.wrapS = THREE.ClampToEdgeWrapping;
+      depthTex.wrapT = THREE.ClampToEdgeWrapping;
+
+      this.sunMapTarget = new THREE.WebGLRenderTarget(size, size, {
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        format: THREE.RGBAFormat,
+        depthBuffer: true,
+        stencilBuffer: false,
+        depthTexture: depthTex,
+      });
+      this.sunMapDepthMat = new THREE.MeshDepthMaterial({
+        side: THREE.DoubleSide,
+      });
+      this.sunMapCamera = new THREE.OrthographicCamera(
+        -2400,
+        2400,
+        1650,
+        -1650,
+        40,
+        4400
+      );
+      this.sharedUniforms.uSunMap.value = depthTex;
+    }
+
+    const cam = this.sunMapCamera!;
+    const sunDir = this.sharedUniforms.uSunDir.value;
+    cam.position.copy(sunDir).multiplyScalar(1900);
+    cam.position.y += 35;
+    cam.lookAt(0, 35, 0);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    this.sharedUniforms.uSunView.value.multiplyMatrices(
+      cam.projectionMatrix,
+      cam.matrixWorldInverse
+    );
+
+    const occluderSet = new Set<THREE.Object3D>(occluders);
+    const savedVisibility: [THREE.Object3D, boolean][] = [];
+    for (const child of this.scene.children) {
+      if (!occluderSet.has(child)) {
+        savedVisibility.push([child, child.visible]);
+        child.visible = false;
+      }
+    }
+
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevOverride = this.scene.overrideMaterial;
+    const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
+    const prevFog = this.scene.fog;
+
+    try {
+      this.renderer.shadowMap.autoUpdate = false;
+      this.scene.fog = null;
+      this.scene.overrideMaterial = this.sunMapDepthMat;
+      this.renderer.setRenderTarget(this.sunMapTarget);
+      this.renderer.clear(true, true, false);
+      this.renderer.render(this.scene, cam);
+      this.sharedUniforms.uSunMapReady.value = 1.0;
+    } catch (err) {
+      console.warn('bakeVillageSunMap failed:', err);
+      this.sharedUniforms.uSunMapReady.value = 0.0;
+    } finally {
+      this.renderer.setRenderTarget(prevTarget);
+      this.scene.overrideMaterial = prevOverride;
+      this.scene.fog = prevFog;
+      this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+
+      for (const [obj, vis] of savedVisibility) {
+        obj.visible = vis;
+      }
+    }
   }
 
   public cycleMood(): { mood: TimeOfDay; config: MoodConfig } {
@@ -460,6 +610,7 @@ export class SkyAndLightingSystem {
     this.csm.update();
     this.skyMesh.position.copy(playerPos);
     this.skyMat.uniforms.uTime.value = elapsed;
+    this.sharedUniforms.uTime.value = elapsed;
 
     if (this.rainInst.visible) {
       this.rainDummy.rotation.set(0.08, 0, 0.14);

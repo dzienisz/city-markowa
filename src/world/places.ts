@@ -8,6 +8,10 @@ import {
   sampleFootprint,
 } from './terrainFit';
 import { createBrickPBR, createRoofTilePBR, createStoneWallPBR, createStuccoPBR } from './textures';
+import {
+  enhanceLandmarkMaterial,
+  SharedAtmosphereUniforms,
+} from './atmosphere';
 
 function makeFacadeSign(
   title: string,
@@ -109,7 +113,12 @@ export class PlacesSystem {
   private readonly stonePlinthMat: THREE.MeshStandardMaterial;
   private readonly concreteCurbMat: THREE.MeshStandardMaterial;
 
-  constructor(data: MarkowaData, terrain: TerrainSystem, collision: CollisionGrid) {
+  constructor(
+    data: MarkowaData,
+    terrain: TerrainSystem,
+    collision: CollisionGrid,
+    atmo?: SharedAtmosphereUniforms
+  ) {
     const stonePbr = createStoneWallPBR();
     this.stonePlinthMat = new THREE.MeshStandardMaterial({
       map: stonePbr.map,
@@ -118,6 +127,9 @@ export class PlacesSystem {
       color: 0x8c8b85,
       roughness: 0.9,
     });
+    if (atmo) {
+      enhanceLandmarkMaterial(this.stonePlinthMat, 'plaza', atmo, 'pl-stone');
+    }
     this.concreteCurbMat = new THREE.MeshStandardMaterial({
       color: 0x6b7076,
       roughness: 0.92,
@@ -167,6 +179,37 @@ export class PlacesSystem {
     }
 
     this.buildBusStops(data, terrain);
+
+    if (atmo) {
+      const enhanced = new Set<THREE.Material>([this.stonePlinthMat]);
+      const signSet = new Set<THREE.Material>(this.signMats);
+      const glowSet = new Set<THREE.Material>(this.glowMats);
+      const crossSet = new Set<THREE.Material>(this.pharmacyCrossMats);
+      let idx = 0;
+      this.group.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (
+            !(m instanceof THREE.MeshStandardMaterial) ||
+            enhanced.has(m) ||
+            signSet.has(m) ||
+            glowSet.has(m) ||
+            crossSet.has(m) ||
+            m.emissiveMap
+          ) {
+            continue;
+          }
+          if (m.normalMap && m.roughness >= 0.78 && m.metalness < 0.15 && m.side !== THREE.DoubleSide) {
+            enhanced.add(m);
+            enhanceLandmarkMaterial(m, 'plaster', atmo, `pl-w${idx++}`);
+          } else if (m.roughness <= 0.3 && m.metalness >= 0.35 && !m.map && m.color.b >= m.color.r) {
+            enhanced.add(m);
+            enhanceLandmarkMaterial(m, 'glass', atmo, `pl-g${idx++}`);
+          }
+        }
+      });
+    }
   }
 
   private addSignBoard(
@@ -1083,7 +1126,7 @@ export class PlacesSystem {
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       emissive: 0xffd280,
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.0,
       roughness: 0.15,
       metalness: 0.6,
     });
@@ -1146,7 +1189,7 @@ export class PlacesSystem {
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       emissive: 0xffd280,
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.0,
       roughness: 0.15,
     });
     this.glowMats.push(glassMat);
@@ -1228,7 +1271,7 @@ export class PlacesSystem {
     const winMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       emissive: 0xffe0a3,
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.0,
       roughness: 0.15,
     });
     this.glowMats.push(winMat);
@@ -1455,7 +1498,7 @@ export class PlacesSystem {
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       emissive: 0xffe0a3,
-      emissiveIntensity: 0.25,
+      emissiveIntensity: 0.0,
       roughness: 0.15,
       metalness: 0.6,
     });

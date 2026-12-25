@@ -3,6 +3,12 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { QualityProfile } from '../config/quality';
 import { MarkowaData } from '../types';
 import { TerrainSystem } from './terrain';
+import {
+  ATMO_NOISE_GLSL,
+  ATMO_SUNMAP_GLSL,
+  bindSharedUniforms,
+  SharedAtmosphereUniforms,
+} from './atmosphere';
 
 function buildBirchBarkTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -205,6 +211,7 @@ export class TreesSystem {
   public readonly group = new THREE.Group();
   private readonly windUniform = { value: 0 };
   private readonly profile: QualityProfile;
+  private readonly atmo?: SharedAtmosphereUniforms;
   private broadleafInst: THREE.InstancedMesh | null = null;
   private birchInst: THREE.InstancedMesh | null = null;
   private orchardInst: THREE.InstancedMesh | null = null;
@@ -214,8 +221,14 @@ export class TreesSystem {
   private orchardCount = 0;
   private shrubCount = 0;
 
-  constructor(data: MarkowaData, terrain: TerrainSystem, profile: QualityProfile) {
+  constructor(
+    data: MarkowaData,
+    terrain: TerrainSystem,
+    profile: QualityProfile,
+    atmo?: SharedAtmosphereUniforms
+  ) {
     this.profile = profile;
+    this.atmo = atmo;
 
     // On low/mobile tier, keep the trees closest to village center / DW 881
     let sourceTrees = data.trees;
@@ -235,45 +248,149 @@ export class TreesSystem {
     this.buildBroadleaf(bySpecies[1], terrain);
     this.buildBirches(bySpecies[2], terrain);
     this.buildOrchardTrees(bySpecies[3], terrain);
+    this.buildTreeContactShadows(sourceTrees, terrain);
     this.buildShrubsAndBushes(sourceTrees, terrain);
     this.buildMeadowGrass(data, sourceTrees, terrain);
+  }
+
+  private buildTreeContactShadows(
+    sourceTrees: [number, number, number, number][],
+    terrain: TerrainSystem
+  ): void {
+    const cap = Math.min(sourceTrees.length, 2500);
+    if (cap === 0) return;
+
+    const S = 128;
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext('2d')!;
+    const grad = ctx.createRadialGradient(S * 0.5, S * 0.5, S * 0.06, S * 0.5, S * 0.5, S * 0.48);
+    grad.addColorStop(0.0, 'rgba(15, 22, 18, 0.36)');
+    grad.addColorStop(0.55, 'rgba(15, 22, 18, 0.16)');
+    grad.addColorStop(1.0, 'rgba(15, 22, 18, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, S, S);
+    const tex = new THREE.CanvasTexture(c);
+
+    const discGeom = new THREE.PlaneGeometry(5.6, 5.6);
+    discGeom.rotateX(-Math.PI / 2);
+    const discMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+
+    const sorted =
+      sourceTrees.length > cap
+        ? [...sourceTrees]
+            .sort((a, b) => a[0] * a[0] + a[1] * a[1] - (b[0] * b[0] + b[1] * b[1]))
+            .slice(0, cap)
+        : sourceTrees;
+
+    const inst = new THREE.InstancedMesh(discGeom, discMat, sorted.length);
+    const dummy = new THREE.Object3D();
+    sorted.forEach(([x, z, _sp, sc], idx) => {
+      dummy.position.set(x, terrain.getHeightAt(x, z) + 0.05, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(sc * 0.92);
+      dummy.updateMatrix();
+      inst.setMatrixAt(idx, dummy.matrix);
+    });
+    this.group.add(inst);
   }
 
   private applyWindSway(
     mat: THREE.MeshStandardMaterial,
     swayStrength = 0.05,
-    cacheKey = 'tree-wind',
+    _cacheKey = 'tree-wind',
     cullFar = 0
   ): void {
     const cullNear = cullFar > 0 ? Math.round(cullFar * 0.7) : 0;
-    mat.customProgramCacheKey = () => `${cacheKey}-${swayStrength.toFixed(3)}-${cullFar}`;
+    const atmoRef = this.atmo;
+    mat.customProgramCacheKey = () => 'oc-tree-foliage-v1';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uWindTime = this.windUniform;
-      const cullSnippet =
-        cullFar > 0
-          ? `float instDist = 0.0;
+      shader.uniforms.uSwayStrength = { value: swayStrength };
+      shader.uniforms.uCullRange = { value: new THREE.Vector2(cullNear, cullFar) };
+      if (atmoRef) {
+        bindSharedUniforms(shader.uniforms, atmoRef, { sunMap: true, ortho: false });
+      }
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uWindTime;
+uniform float uSwayStrength;
+uniform vec2 uCullRange;
+varying float vTreeUp;
+varying vec3 vTreeWorldPos;
+varying vec3 vAtmoWorldNorm;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           if (uCullRange.y > 0.5) {
+             float instDist = 0.0;
              #ifdef USE_INSTANCING
                vec3 instOrg = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
                instDist = length(instOrg.xz - cameraPosition.xz);
              #endif
-             float instFade = 1.0 - smoothstep(${cullNear.toFixed(1)}, ${cullFar.toFixed(1)}, instDist);
-             transformed *= instFade;`
-          : '';
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', `#include <common>\nuniform float uWindTime;`)
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-           ${cullSnippet}
+             float instFade = 1.0 - smoothstep(uCullRange.x, uCullRange.y, instDist);
+             transformed *= instFade;
+           }
+           vTreeUp = clamp(transformed.y / 6.5, 0.0, 1.0);
            float treePhase = 0.0;
            #ifdef USE_INSTANCING
              treePhase = instanceMatrix[3][0] * 0.13 + instanceMatrix[3][2] * 0.11;
            #endif
            float swayH = max(0.0, transformed.y - 1.2);
-           float swayX = sin(uWindTime * 1.45 + treePhase) * swayH * ${swayStrength.toFixed(4)};
-           float swayZ = cos(uWindTime * 1.15 + treePhase * 1.3) * swayH * ${(swayStrength * 0.65).toFixed(4)};
+           float swayX = sin(uWindTime * 1.45 + treePhase) * swayH * uSwayStrength;
+           float swayZ = cos(uWindTime * 1.15 + treePhase * 1.3) * swayH * (uSwayStrength * 0.65);
            transformed.x += swayX;
            transformed.z += swayZ;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+vec4 twp = vec4(transformed, 1.0);
+vec3 twn = objectNormal;
+#ifdef USE_INSTANCING
+  twp = instanceMatrix * twp;
+  twn = mat3(instanceMatrix) * twn;
+#endif
+vTreeWorldPos = (modelMatrix * twp).xyz;
+vAtmoWorldNorm = normalize(mat3(modelMatrix) * twn);`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+varying float vTreeUp;
+varying vec3 vTreeWorldPos;
+varying vec3 vAtmoWorldNorm;
+${ATMO_NOISE_GLSL}
+${ATMO_SUNMAP_GLSL}`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+// OpenCities organic foliage shading: darker underside, sunlit crown top & 3D clump variation
+float clump = atmoNoise3(vTreeWorldPos * 1.35);
+diffuseColor.rgb *= mix(0.62, 1.10, smoothstep(0.18, 0.85, vTreeUp));
+diffuseColor.rgb *= 0.86 + 0.28 * clump;
+// Subtle warm backlit translucency when looking toward the afternoon sun
+vec3 viewT = normalize(cameraPosition - vTreeWorldPos);
+float backlit = pow(max(dot(viewT, -normalize(uSunDir)), 0.0), 4.0) * 0.20 * (1.0 - uStorm);
+diffuseColor.rgb += uSunColor * diffuseColor.rgb * backlit;
+float vShadTr = sampleVillageShadowFactor(vTreeWorldPos, normalize(vAtmoWorldNorm));
+diffuseColor.rgb *= mix(vec3(0.70, 0.74, 0.82), vec3(1.0), vShadTr);`
         );
     };
   }
@@ -340,7 +457,7 @@ export class TreesSystem {
       crownInst.setMatrixAt(idx, dummy.matrix);
 
       const hueShift = ((idx * 17) % 10) * 0.008;
-      color.setHSL(0.33 + hueShift, 0.46, 0.21 + ((idx * 7) % 5) * 0.018);
+      color.setHSL(0.32 + hueShift, 0.30, 0.22 + ((idx * 7) % 5) * 0.018);
       crownInst.setColorAt(idx, color);
     });
 
@@ -420,7 +537,7 @@ export class TreesSystem {
       trunkInst.setMatrixAt(idx, dummy.matrix);
       crownInst.setMatrixAt(idx, dummy.matrix);
 
-      color.setHSL(0.27 + ((idx * 13) % 7) * 0.011, 0.5, 0.4 + ((idx * 9) % 6) * 0.025);
+      color.setHSL(0.26 + ((idx * 13) % 7) * 0.011, 0.33, 0.36 + ((idx * 9) % 6) * 0.024);
       crownInst.setColorAt(idx, color);
     });
 
@@ -487,7 +604,7 @@ export class TreesSystem {
       trunkInst.setMatrixAt(idx, dummy.matrix);
       crownInst.setMatrixAt(idx, dummy.matrix);
 
-      color.setHSL(0.24 + ((idx * 5) % 5) * 0.01, 0.56, 0.48 + ((idx * 7) % 4) * 0.03);
+      color.setHSL(0.24 + ((idx * 5) % 5) * 0.01, 0.36, 0.42 + ((idx * 7) % 4) * 0.025);
       crownInst.setColorAt(idx, color);
     });
 
@@ -555,9 +672,9 @@ export class TreesSystem {
       crownInst.setMatrixAt(idx, dummy.matrix);
 
       if (idx % 7 === 0) {
-        color.setHSL(0.95, 0.38, 0.82);
+        color.setHSL(0.95, 0.24, 0.78);
       } else {
-        color.setHSL(0.25 + ((idx * 11) % 5) * 0.012, 0.52, 0.45);
+        color.setHSL(0.25 + ((idx * 11) % 5) * 0.012, 0.34, 0.40);
       }
       crownInst.setColorAt(idx, color);
     });
@@ -620,7 +737,7 @@ export class TreesSystem {
       dummy.scale.setScalar(sc);
       dummy.updateMatrix();
       bushInst.setMatrixAt(idx, dummy.matrix);
-      color.setHSL(0.28 + (idx % 6) * 0.012, 0.52, 0.36 + (idx % 4) * 0.035);
+      color.setHSL(0.27 + (idx % 6) * 0.012, 0.33, 0.34 + (idx % 4) * 0.03);
       bushInst.setColorAt(idx, color);
     });
     bushInst.instanceColor!.needsUpdate = true;
@@ -840,9 +957,9 @@ export class TreesSystem {
     if (this.broadleafInst) {
       for (let i = 0; i < this.broadleafCount; i++) {
         if (isAutumn) {
-          color.setHSL(0.06 + ((i * 13) % 7) * 0.013, 0.72, 0.5 + ((i * 7) % 5) * 0.03);
+          color.setHSL(0.06 + ((i * 13) % 7) * 0.013, 0.58, 0.46 + ((i * 7) % 5) * 0.025);
         } else {
-          color.setHSL(0.27 + ((i * 13) % 7) * 0.011, 0.5, 0.4 + ((i * 9) % 6) * 0.025);
+          color.setHSL(0.26 + ((i * 13) % 7) * 0.011, 0.33, 0.36 + ((i * 9) % 6) * 0.024);
         }
         this.broadleafInst.setColorAt(i, color);
       }
@@ -851,9 +968,9 @@ export class TreesSystem {
     if (this.birchInst) {
       for (let i = 0; i < this.birchCount; i++) {
         if (isAutumn) {
-          color.setHSL(0.12 + ((i * 5) % 5) * 0.008, 0.82, 0.58 + ((i * 7) % 4) * 0.03);
+          color.setHSL(0.11 + ((i * 5) % 5) * 0.008, 0.64, 0.52 + ((i * 7) % 4) * 0.025);
         } else {
-          color.setHSL(0.24 + ((i * 5) % 5) * 0.01, 0.56, 0.48 + ((i * 7) % 4) * 0.03);
+          color.setHSL(0.24 + ((i * 5) % 5) * 0.01, 0.36, 0.42 + ((i * 7) % 4) * 0.025);
         }
         this.birchInst.setColorAt(i, color);
       }
@@ -862,11 +979,11 @@ export class TreesSystem {
     if (this.orchardInst) {
       for (let i = 0; i < this.orchardCount; i++) {
         if (isAutumn) {
-          color.setHSL(0.09 + ((i * 11) % 5) * 0.015, 0.68, 0.5);
+          color.setHSL(0.09 + ((i * 11) % 5) * 0.015, 0.54, 0.45);
         } else if (i % 7 === 0) {
-          color.setHSL(0.95, 0.38, 0.82);
+          color.setHSL(0.95, 0.24, 0.78);
         } else {
-          color.setHSL(0.25 + ((i * 11) % 5) * 0.012, 0.52, 0.45);
+          color.setHSL(0.25 + ((i * 11) % 5) * 0.012, 0.34, 0.40);
         }
         this.orchardInst.setColorAt(i, color);
       }
@@ -875,9 +992,9 @@ export class TreesSystem {
     if (this.shrubInst) {
       for (let i = 0; i < this.shrubCount; i++) {
         if (isAutumn) {
-          color.setHSL(0.08 + (i % 6) * 0.014, 0.65, 0.44);
+          color.setHSL(0.08 + (i % 6) * 0.014, 0.50, 0.40);
         } else {
-          color.setHSL(0.28 + (i % 6) * 0.012, 0.52, 0.36 + (i % 4) * 0.035);
+          color.setHSL(0.27 + (i % 6) * 0.012, 0.33, 0.34 + (i % 4) * 0.03);
         }
         this.shrubInst.setColorAt(i, color);
       }

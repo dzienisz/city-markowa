@@ -3,6 +3,13 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { BuildingData, MarkowaData, RoofShape } from '../types';
 import { TerrainSystem } from './terrain';
 import { createBrickPBR, createRoofTilePBR, createStuccoPBR } from './textures';
+import {
+  ATMO_NOISE_GLSL,
+  ATMO_ORTHO_GLSL,
+  ATMO_SUNMAP_GLSL,
+  bindSharedUniforms,
+  SharedAtmosphereUniforms,
+} from './atmosphere';
 
 export interface CollisionBox {
   minX: number;
@@ -596,15 +603,16 @@ export class BuildingsSystem {
   constructor(
     data: MarkowaData,
     terrain: TerrainSystem,
-    lod2Buffer?: ArrayBuffer | null
+    lod2Buffer?: ArrayBuffer | null,
+    atmo?: SharedAtmosphereUniforms
   ) {
     const wallPalettes = [
-      { color: '#efe5d4', timber: false },
-      { color: '#e6d3b3', timber: false },
-      { color: '#f2f0ea', timber: false },
-      { color: '#e4c3ad', timber: false },
-      { color: '#d5d8dc', timber: false },
-      { color: '#6b4c35', timber: true },
+      { color: '#e5dccb', timber: false },
+      { color: '#dcceb5', timber: false },
+      { color: '#e8e4db', timber: false },
+      { color: '#d6bdb0', timber: false },
+      { color: '#cdd0d3', timber: false },
+      { color: '#664a35', timber: true },
     ];
 
     const roofPalettes: { color: string; style: 'tile' | 'slate' | 'metal' | 'thatch' }[] = [
@@ -777,21 +785,190 @@ export class BuildingsSystem {
       if (!merged) continue;
 
       const pal = wallPalettes[bucket.paletteIdx];
-      const pbr = createStuccoPBR(pal.color, pal.timber, bucket.withWindows, bucket.levels);
+      // Windows are rendered analytically in GLSL (OpenCities style), so keep base stucco/wood clean!
+      const pbr = createStuccoPBR(pal.color, pal.timber, false, bucket.levels);
       const mat = new THREE.MeshStandardMaterial({
         map: pbr.map,
         bumpMap: pbr.bumpMap || null,
-        bumpScale: 0.08,
+        bumpScale: 0.05,
         normalMap: pbr.normalMap || null,
-        normalScale: new THREE.Vector2(0.75, 0.75),
+        normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: pbr.roughnessMap || null,
-        emissive: new THREE.Color(0xffd28a),
-        emissiveMap: pbr.emissiveMap || null,
-        emissiveIntensity: 0,
-        roughness: pal.timber ? 0.9 : 0.85,
+        roughness: pal.timber ? 0.9 : 0.86,
         metalness: 0.03,
         side: THREE.DoubleSide,
       });
+
+      if (atmo) {
+        const levels = bucket.levels;
+        const withWin = bucket.withWindows ? 1.0 : 0.0;
+        const isTimber = pal.timber ? 1.0 : 0.0;
+        mat.customProgramCacheKey = () => 'oc-wall-v1';
+        mat.onBeforeCompile = (shader) => {
+          bindSharedUniforms(shader.uniforms, atmo, { sunMap: true, ortho: false });
+          shader.uniforms.uBldgLevels = { value: levels };
+          shader.uniforms.uBldgWithWin = { value: withWin };
+          shader.uniforms.uBldgIsTimber = { value: isTimber };
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+varying vec2 vBldgUv;`
+            )
+            .replace(
+              '#include <worldpos_vertex>',
+              `#include <worldpos_vertex>
+vAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vAtmoWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+vBldgUv = uv;`
+            );
+
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+uniform vec3 uSunDir;
+uniform vec3 uSkyTop;
+uniform vec3 uSkyMid;
+uniform vec3 uHorizon;
+uniform vec3 uSunColor;
+uniform float uNight;
+uniform float uBldgLevels;
+uniform float uBldgWithWin;
+uniform float uBldgIsTimber;
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+varying vec2 vBldgUv;
+${ATMO_NOISE_GLSL}
+${ATMO_SUNMAP_GLSL}`
+            )
+            .replace(
+              '#include <map_fragment>',
+              `#include <map_fragment>
+vec3 nBldg = normalize(vAtmoWorldNorm);
+vec3 eyeBldg = normalize(cameraPosition - vAtmoWorldPos);
+float camDistB = length(vAtmoWorldPos - cameraPosition);
+vec2 houseCell = floor(vAtmoWorldPos.xz / 10.5);
+float hSeed = atmoHash21(houseCell);
+
+// Subtle per-building calm tint & weathering
+diffuseColor.rgb *= 0.93 + 0.14 * hSeed;
+float wallLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(wallLum), 0.10);
+float wBroad = atmoNoise3(vAtmoWorldPos * 0.22);
+float wStreak = atmoNoise3(vAtmoWorldPos * vec3(1.0, 0.14, 1.0));
+diffuseColor.rgb *= 0.95 + 0.10 * wBroad;
+if (abs(nBldg.y) < 0.45) {
+  diffuseColor.rgb *= 1.0 - 0.09 * smoothstep(0.56, 0.86, wStreak);
+}
+float fineB = 1.0 - smoothstep(14.0, 48.0, camDistB);
+diffuseColor.rgb *= 1.0 + (atmoNoise3(vAtmoWorldPos * 9.5) - 0.5) * 0.07 * fineB;
+
+// Plinth (podmurówka) band on plastered facades
+float isPlinth = 0.0;
+if (uBldgIsTimber < 0.5 && abs(nBldg.y) < 0.45) {
+  isPlinth = 1.0 - smoothstep(0.08, 0.115, vBldgUv.y);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.41, 0.39) * (0.9 + 0.2 * wBroad), isPlinth * 0.78);
+}
+
+// OpenCities signature: free Ground-Contact AO & Eave Shadow
+diffuseColor.rgb *= mix(0.75, 1.0, smoothstep(0.0, 0.34, vBldgUv.y));
+diffuseColor.rgb *= mix(1.0, 0.78, smoothstep(0.84, 1.0, vBldgUv.y));
+
+// Soft highlight roll-off so sunlit walls keep plaster relief
+vec3 wallRolled = 0.70 + 0.30 * (1.0 - exp(-(max(diffuseColor.rgb, vec3(0.0)) - 0.70) / 0.30));
+diffuseColor.rgb = mix(diffuseColor.rgb, wallRolled, step(vec3(0.70), diffuseColor.rgb));
+
+float ocPane = 0.0;
+vec3 ocWinGlow = vec3(0.0);
+if (uBldgWithWin > 0.5 && abs(nBldg.y) < 0.45 && vBldgUv.y > 0.11 && vBldgUv.y < 0.94) {
+  float bayX = vBldgUv.x * 3.0;
+  float floorY = (vBldgUv.y - 0.13) / 0.76 * uBldgLevels;
+  vec2 wPx = fwidth(vec2(bayX, floorY));
+  float nearDet = 1.0 - smoothstep(0.32, 0.85, max(wPx.x, wPx.y));
+  float bodyMask = smoothstep(0.02, 0.08, floorY) * (1.0 - smoothstep(uBldgLevels - 0.06, uBldgLevels - 0.01, floorY));
+
+  float winHoleX = atmoBand(bayX, 0.24, 0.76, wPx.x);
+  float winHoleY = atmoBand(floorY, 0.22, 0.80, wPx.y);
+  ocPane = winHoleX * winHoleY * bodyMask;
+
+  // Light plaster trim / frame surround + sunlit stone sill below window
+  float trimX = atmoBand(bayX, 0.20, 0.80, wPx.x);
+  float trimY = atmoBand(floorY, 0.19, 0.83, wPx.y);
+  float trim = clamp(trimX * trimY - ocPane, 0.0, 1.0) * bodyMask;
+  float sill = atmoBand(bayX, 0.18, 0.82, wPx.x) * atmoBand(floorY, 0.14, 0.22, wPx.y) * bodyMask;
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.84, 0.79), trim * 0.55 * nearDet);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.76, 0.74, 0.70), sill * 0.78 * nearDet);
+
+  if (ocPane > 0.01) {
+    vec2 cell = floor(vec2(bayX, floorY));
+    vec2 wIn = fract(vec2(bayX, floorY));
+    float oddPane = atmoHash21(cell + hSeed * 17.3);
+    float glassTint = atmoHash21(houseCell + vec2(3.1, 7.7));
+    vec3 glassBase = glassTint < 0.35
+      ? vec3(0.13, 0.20, 0.25)
+      : glassTint < 0.70
+        ? vec3(0.16, 0.21, 0.23)
+        : vec3(0.11, 0.15, 0.19);
+
+    vec3 reflDir = reflect(-eyeBldg, nBldg);
+    vec3 skyRefl = mix(uHorizon, uSkyMid, smoothstep(-0.04, 0.32, reflDir.y));
+    skyRefl = mix(skyRefl, uSkyTop, smoothstep(0.28, 0.82, reflDir.y) * (1.0 - uStorm));
+    skyRefl = mix(skyRefl, uHorizon * 0.90, uStorm * 0.6);
+    float graze = pow(1.0 - max(dot(nBldg, eyeBldg), 0.0), 3.0);
+    vec3 glassCol = mix(glassBase, skyRefl, 0.28 + 0.48 * graze + (oddPane - 0.5) * 0.14 * nearDet);
+    float sunGlint = pow(max(dot(reflDir, normalize(uSunDir)), 0.0), 16.0) * 0.42 * (1.0 - uStorm);
+    glassCol += uSunColor * sunGlint;
+
+    // Blinds / curtains in ~32% of windows
+    if (atmoHash31(vec3(cell, hSeed * 9.0)) > 0.68) {
+      glassCol = mix(glassCol, vec3(0.76, 0.74, 0.69), nearDet * 0.46 * smoothstep(0.46, 0.52, wIn.y));
+    }
+
+    // Recessed reveal shadow along top & left inside window opening (3D depth illusion!)
+    float revealTop = smoothstep(0.68, 0.80, wIn.y);
+    float revealSide = 1.0 - smoothstep(0.24, 0.34, wIn.x);
+    glassCol *= 1.0 - nearDet * 0.42 * max(revealTop, revealSide);
+
+    // Subtle white/cream muntins (szprosy)
+    float muntinV = atmoBand(bayX, 0.48, 0.52, wPx.x);
+    float muntinH = atmoBand(floorY, 0.48, 0.53, wPx.y);
+    float muntin = max(muntinV, muntinH) * nearDet;
+    glassCol = mix(glassCol, vec3(0.88, 0.86, 0.82), muntin * 0.85);
+
+    diffuseColor.rgb = mix(diffuseColor.rgb, glassCol, ocPane);
+
+    // Warm glowing rooms at dusk / night (distance-safe, zero flicker)
+    if (uNight > 0.01) {
+      float roomOn = step(0.54, atmoHash31(vec3(cell.yx, hSeed * 11.7 + 2.3)));
+      float warmPick = atmoHash31(vec3(cell, hSeed * 5.3 + 1.1));
+      vec3 glowCol = mix(vec3(1.0, 0.74, 0.38), vec3(1.0, 0.89, 0.66), warmPick);
+      float ceilingGrad = 0.72 + 0.40 * smoothstep(0.22, 0.80, wIn.y);
+      float distFade = 1.0 - smoothstep(420.0, 1450.0, camDistB);
+      ocWinGlow = glowCol * roomOn * ceilingGrad * (1.0 - muntin * 0.8) * ocPane * uNight * (0.95 + 0.35 * distFade);
+    }
+  }
+}
+
+// Global village sun map shadow beyond CSM range
+float vShadB = sampleVillageShadowFactor(vAtmoWorldPos, nBldg);
+diffuseColor.rgb *= mix(vec3(0.72, 0.76, 0.84), vec3(1.0), vShadB);`
+            )
+            .replace(
+              '#include <roughnessmap_fragment>',
+              `#include <roughnessmap_fragment>
+roughnessFactor = mix(roughnessFactor, 0.10, ocPane);`
+            )
+            .replace(
+              '#include <emissivemap_fragment>',
+              `#include <emissivemap_fragment>
+totalEmissiveRadiance += ocWinGlow;`
+            );
+        };
+      }
+
       this.wallMaterials.push(mat);
 
       const mesh = new THREE.Mesh(merged, mat);
@@ -811,14 +988,62 @@ export class BuildingsSystem {
       const mat = new THREE.MeshStandardMaterial({
         map: pbr.map,
         bumpMap: pbr.bumpMap || null,
-        bumpScale: 0.14,
+        bumpScale: 0.12,
         normalMap: pbr.normalMap || null,
-        normalScale: new THREE.Vector2(0.9, 0.9),
+        normalScale: new THREE.Vector2(0.85, 0.85),
         roughnessMap: pbr.roughnessMap || null,
         roughness: baseRough,
-        metalness: roofPalettes[i].style === 'metal' ? 0.34 : 0.06,
+        metalness: roofPalettes[i].style === 'metal' ? 0.32 : 0.05,
         side: THREE.DoubleSide,
       });
+
+      if (atmo) {
+        mat.customProgramCacheKey = () => 'oc-roof-v1';
+        mat.onBeforeCompile = (shader) => {
+          bindSharedUniforms(shader.uniforms, atmo, { sunMap: true, ortho: true });
+          shader.uniforms.uRoofOrthoBlend = { value: 0.44 };
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;`
+            )
+            .replace(
+              '#include <worldpos_vertex>',
+              `#include <worldpos_vertex>
+vAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vAtmoWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`
+            );
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+uniform float uRoofOrthoBlend;
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+${ATMO_NOISE_GLSL}
+${ATMO_ORTHO_GLSL}
+${ATMO_SUNMAP_GLSL}`
+            )
+            .replace(
+              '#include <map_fragment>',
+              `#include <map_fragment>
+vec3 aerialRoof = sampleAerialOrtho(vAtmoWorldPos.xz);
+// Blend authentic 2024 summer aerial roof tone while keeping crisp tile/metal normals!
+float roofLum = dot(aerialRoof, vec3(0.299, 0.587, 0.114));
+if (roofLum > 0.05) {
+  diffuseColor.rgb = mix(diffuseColor.rgb, aerialRoof * 1.05, uRoofOrthoBlend);
+}
+// Subtle weathering variation so roof slopes never look like flat paper
+float roofWeather = 0.94 + 0.12 * atmoNoise2(vAtmoWorldPos.xz * 0.25);
+diffuseColor.rgb *= roofWeather;
+float vShadR = sampleVillageShadowFactor(vAtmoWorldPos, normalize(vAtmoWorldNorm));
+diffuseColor.rgb *= mix(vec3(0.72, 0.76, 0.84), vec3(1.0), vShadR);`
+            );
+        };
+      }
+
       this.roofMaterials.push(mat);
       this.roofBaseRoughness.push(baseRough);
 
@@ -833,13 +1058,57 @@ export class BuildingsSystem {
       flatRoofGeoms.forEach((g) => g.dispose());
       if (mergedFlat) {
         const flatMat = new THREE.MeshStandardMaterial({
-          color: 0x3b3e42,
-          roughness: 0.92,
-          metalness: 0.05,
+          color: 0x45484c,
+          roughness: 0.9,
+          metalness: 0.04,
           side: THREE.DoubleSide,
         });
+        if (atmo) {
+          flatMat.customProgramCacheKey = () => 'oc-roof-v1';
+          flatMat.onBeforeCompile = (shader) => {
+            bindSharedUniforms(shader.uniforms, atmo, { sunMap: true, ortho: true });
+            shader.uniforms.uRoofOrthoBlend = { value: 0.65 };
+            shader.vertexShader = shader.vertexShader
+              .replace(
+                '#include <common>',
+                `#include <common>
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;`
+              )
+              .replace(
+                '#include <worldpos_vertex>',
+                `#include <worldpos_vertex>
+vAtmoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vAtmoWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`
+              );
+            shader.fragmentShader = shader.fragmentShader
+              .replace(
+                '#include <common>',
+                `#include <common>
+uniform float uRoofOrthoBlend;
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNorm;
+${ATMO_NOISE_GLSL}
+${ATMO_ORTHO_GLSL}
+${ATMO_SUNMAP_GLSL}`
+              )
+              .replace(
+                '#include <map_fragment>',
+                `#include <map_fragment>
+vec3 aerialRoof = sampleAerialOrtho(vAtmoWorldPos.xz);
+float roofLum = dot(aerialRoof, vec3(0.299, 0.587, 0.114));
+if (roofLum > 0.05) {
+  diffuseColor.rgb = mix(diffuseColor.rgb, aerialRoof * 1.02, uRoofOrthoBlend);
+}
+float roofWeather = 0.94 + 0.12 * atmoNoise2(vAtmoWorldPos.xz * 0.28);
+diffuseColor.rgb *= roofWeather;
+float vShadR = sampleVillageShadowFactor(vAtmoWorldPos, normalize(vAtmoWorldNorm));
+diffuseColor.rgb *= mix(vec3(0.72, 0.76, 0.84), vec3(1.0), vShadR);`
+              );
+          };
+        }
         this.roofMaterials.push(flatMat);
-        this.roofBaseRoughness.push(0.92);
+        this.roofBaseRoughness.push(0.9);
         const flatMesh = new THREE.Mesh(mergedFlat, flatMat);
         flatMesh.receiveShadow = true;
         this.group.add(flatMesh);

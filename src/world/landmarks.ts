@@ -19,6 +19,10 @@ import {
   createStoneWallPBR,
   createStuccoPBR,
 } from './textures';
+import {
+  enhanceLandmarkMaterial,
+  SharedAtmosphereUniforms,
+} from './atmosphere';
 
 interface BeaconItem {
   mesh: THREE.Mesh;
@@ -214,13 +218,16 @@ export class LandmarksSystem {
   private bollardMat: THREE.MeshStandardMaterial | null = null;
   private cottageGlowMat: THREE.MeshStandardMaterial | null = null;
   private memorialTileMat: THREE.MeshStandardMaterial | null = null;
+  private readonly atmo?: SharedAtmosphereUniforms;
   private waypointBeam: THREE.Mesh;
 
   constructor(
     data: MarkowaData,
     terrain: TerrainSystem,
-    collision: CollisionGrid
+    collision: CollisionGrid,
+    atmo?: SharedAtmosphereUniforms
   ) {
+    this.atmo = atmo;
     // Translucent active waypoint sky beam
     const beamGeom = new THREE.CylinderGeometry(0.45, 1.35, 140, 12, 1, true);
     beamGeom.translate(0, 70, 0);
@@ -320,6 +327,12 @@ export class LandmarksSystem {
       color: 0xe6dac4,
       roughness: 0.74,
     });
+    if (this.atmo) {
+      enhanceLandmarkMaterial(ochreMat, 'plaster', this.atmo, 'ch-ochre');
+      enhanceLandmarkMaterial(creamMat, 'plaster', this.atmo, 'ch-cream');
+      enhanceLandmarkMaterial(brickMat, 'brick', this.atmo, 'ch-brick');
+      enhanceLandmarkMaterial(stoneMat, 'plaza', this.atmo, 'ch-stone');
+    }
     const roofMat = new THREE.MeshStandardMaterial({
       map: burgundyRoofPbr.map,
       normalMap: burgundyRoofPbr.normalMap || null,
@@ -334,12 +347,15 @@ export class LandmarksSystem {
       metalness: 0.25,
     });
     this.churchWindowMat = new THREE.MeshStandardMaterial({
-      color: 0x26323d,
+      color: 0x1a2630,
       emissive: 0xffa73b,
-      emissiveIntensity: 0.25,
-      roughness: 0.22,
+      emissiveIntensity: 0.0,
+      roughness: 0.16,
       side: THREE.DoubleSide,
     });
+    if (this.atmo) {
+      enhanceLandmarkMaterial(this.churchWindowMat, 'glass', this.atmo, 'ch-glass');
+    }
     const goldMat = new THREE.MeshStandardMaterial({
       color: 0xf5c542,
       metalness: 0.78,
@@ -718,8 +734,14 @@ export class LandmarksSystem {
       roughness: 0.08,
       metalness: 0.72,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.56,
     });
+    if (this.atmo) {
+      enhanceLandmarkMaterial(concreteMat, 'plaza', this.atmo, 'mus-plaza');
+      enhanceLandmarkMaterial(cortenMat, 'corten', this.atmo, 'mus-corten');
+      enhanceLandmarkMaterial(graniteMat, 'plaza', this.atmo, 'mus-granite');
+      enhanceLandmarkMaterial(glassMat, 'glass', this.atmo, 'mus-glass');
+    }
     this.memorialTileMat = new THREE.MeshStandardMaterial({
       color: 0xeef5fa,
       emissive: 0xdbeeff,
@@ -1096,6 +1118,10 @@ export class LandmarksSystem {
       roughness: 0.34,
     });
     const pathMat = new THREE.MeshStandardMaterial({ color: 0xa49b8d, roughness: 0.9 });
+    if (this.atmo) {
+      enhanceLandmarkMaterial(graniteMat, 'plaza', this.atmo, 'orch-granite');
+      enhanceLandmarkMaterial(pathMat, 'plaza', this.atmo, 'orch-path');
+    }
 
     // Subtle flush gravel cross paths following the orchard lawn
     const path1 = buildTerrainConformingPath(
@@ -1177,9 +1203,10 @@ export class LandmarksSystem {
     }
     g.add(monGroup);
 
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c422c, roughness: 0.9 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x67944a, roughness: 0.8 });
-    const blossomMat = new THREE.MeshStandardMaterial({ color: 0xd9a7b0, roughness: 0.8 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4d3726, roughness: 0.92 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x4d633c, roughness: 0.88 });
+    const leafDarkMat = new THREE.MeshStandardMaterial({ color: 0x3b4e2f, roughness: 0.9 });
+    const blossomMat = new THREE.MeshStandardMaterial({ color: 0xc4a0a6, roughness: 0.86 });
     const treeCoords: [number, number][] = [
       [-7.5, -7.5],
       [7.5, -7.5],
@@ -1204,13 +1231,18 @@ export class LandmarksSystem {
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 2.2, 7), trunkMat);
       trunk.position.set(sx, ty + 0.7, sz);
       const c1 = new THREE.Mesh(
-        new THREE.SphereGeometry(1.25, 9, 7),
+        new THREE.DodecahedronGeometry(1.18, 1),
         idx % 3 === 0 ? blossomMat : leafMat
       );
+      c1.scale.set(1.15, 0.88, 1.05);
       c1.position.set(sx, ty + 2.45, sz);
       c1.castShadow = true;
-      const c2 = new THREE.Mesh(new THREE.SphereGeometry(0.95, 8, 6), leafMat);
-      c2.position.set(sx + 0.6, ty + 2.25, sz + 0.35);
+      const c2 = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.86, 1),
+        idx % 3 === 0 ? leafMat : leafDarkMat
+      );
+      c2.scale.set(1.08, 0.82, 0.96);
+      c2.position.set(sx + 0.58, ty + 2.22, sz + 0.32);
       g.add(trunk, c1, c2);
     });
 
@@ -1263,6 +1295,12 @@ export class LandmarksSystem {
       bumpScale: 0.12,
       roughness: 0.88,
     });
+    if (this.atmo) {
+      enhanceLandmarkMaterial(darkLogMat, 'timber', this.atmo, 'sk-log');
+      enhanceLandmarkMaterial(plainLogMat, 'timber', this.atmo, 'sk-plain');
+      enhanceLandmarkMaterial(brickChimneyMat, 'brick', this.atmo, 'sk-brick');
+      enhanceLandmarkMaterial(podmurMat, 'plaza', this.atmo, 'sk-stone');
+    }
     const thatchMat = new THREE.MeshStandardMaterial({
       map: thatchPbr.map,
       bumpMap: thatchPbr.bumpMap,
@@ -1406,17 +1444,33 @@ export class LandmarksSystem {
     cottage.add(chimney);
 
     // Traditional whitewashed tree trunks flanking cottage yard snapped to terrain (ref_skansen.jpg)
-    const canopyGreen = new THREE.MeshStandardMaterial({ color: 0x4b7734, roughness: 0.88 });
+    const canopyGreen = new THREE.MeshStandardMaterial({ color: 0x455c35, roughness: 0.9 });
+    const canopyDark = new THREE.MeshStandardMaterial({ color: 0x364a2b, roughness: 0.92 });
     for (const tx of [-16.5, 0.2]) {
       const ty = terrain.getHeightAt(x + tx, z + 2.5);
       const wTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 2.4, 8), whiteLimeMat);
       wTrunk.position.set(tx, ty + 0.8, 2.5);
       const uTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 2.2, 8), postWoodMat);
       uTrunk.position.set(tx, ty + 2.9, 2.5);
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(2.1, 8, 7), canopyGreen);
-      crown.position.set(tx, ty + 4.8, 2.5);
-      crown.castShadow = true;
-      g.add(wTrunk, uTrunk, crown);
+      // Organic multi-lobed crown (calm Podkarpackie olive palette instead of bright spheres)
+      const lobeOffsets: [number, number, number, number, boolean][] = [
+        [0, 4.9, 0, 1.55, false],
+        [0.95, 4.35, 0.55, 1.22, true],
+        [-0.9, 4.45, -0.45, 1.28, false],
+        [0.25, 4.2, -0.92, 1.15, true],
+        [-0.3, 5.45, 0.25, 1.12, false],
+      ];
+      g.add(wTrunk, uTrunk);
+      for (const [ox, oy, oz, rad, dark] of lobeOffsets) {
+        const lobe = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(rad, 1),
+          dark ? canopyDark : canopyGreen
+        );
+        lobe.scale.set(1.12, 0.86, 1.04);
+        lobe.position.set(tx + ox, ty + oy, 2.5 + oz);
+        lobe.castShadow = true;
+        g.add(lobe);
+      }
     }
 
     g.add(cottage);
@@ -1703,6 +1757,10 @@ export class LandmarksSystem {
       roughness: 0.85,
     });
     const darkMarbleMat = new THREE.MeshStandardMaterial({ color: 0x262a2f, roughness: 0.38 });
+    if (this.atmo) {
+      enhanceLandmarkMaterial(stoneMat, 'plaza', this.atmo, 'cem-stone');
+      enhanceLandmarkMaterial(darkMarbleMat, 'plaza', this.atmo, 'cem-marble');
+    }
     this.candleMat = new THREE.MeshStandardMaterial({
       color: 0xff9e3d,
       emissive: 0xff6f1a,
@@ -1939,7 +1997,7 @@ export class LandmarksSystem {
 
   public setNightGlow(intensity: number): void {
     if (this.churchWindowMat) {
-      this.churchWindowMat.emissiveIntensity = 0.35 + intensity * 1.65;
+      this.churchWindowMat.emissiveIntensity = intensity * 1.55;
     }
     if (this.candleMat) {
       this.candleMat.emissiveIntensity = 0.6 + intensity * 2.1;
