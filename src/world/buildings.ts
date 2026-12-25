@@ -608,11 +608,13 @@ export class BuildingsSystem {
     ];
 
     const roofPalettes: { color: string; style: 'tile' | 'slate' | 'metal' | 'thatch' }[] = [
-      { color: '#9e432e', style: 'tile' },
-      { color: '#3a3f47', style: 'slate' },
-      { color: '#5d352a', style: 'metal' },
-      { color: '#384d3b', style: 'metal' },
-      { color: '#8b734b', style: 'thatch' },
+      { color: '#a8472e', style: 'tile' },   // 0: terracotta red tile
+      { color: '#383d46', style: 'slate' },  // 1: dark anthracite / slate
+      { color: '#5c3b2a', style: 'metal' },  // 2: warm dark brown metal
+      { color: '#354f3a', style: 'metal' },  // 3: dark forest green metal
+      { color: '#8d949c', style: 'metal' },  // 4: galvanized silver-grey steel / eternit
+      { color: '#6e272c', style: 'metal' },  // 5: deep burgundy metal
+      { color: '#8b734b', style: 'thatch' }, // 6: weathered thatch / straw
     ];
 
     // Wall buckets keyed by `${paletteIdx}:${levels}:${withWindows ? 1 : 0}`
@@ -755,8 +757,12 @@ export class BuildingsSystem {
       if (isFlat) {
         flatRoofGeoms.push(roof);
       } else {
-        let roofIdx = idx % 4;
-        if (isOutbuilding && idx % 6 === 0) roofIdx = 4;
+        let roofIdx =
+          b.rc !== undefined
+            ? Math.max(0, Math.min(roofPalettes.length - 1, b.rc))
+            : isOutbuilding && idx % 6 === 0
+              ? 6
+              : idx % 4;
         roofBuckets[roofIdx].push(roof);
       }
 

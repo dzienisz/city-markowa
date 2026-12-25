@@ -192,6 +192,7 @@ async function bootstrap(): Promise<void> {
     churchLm.z + churchLm.spawnOffset[1],
     -Math.PI * 0.42
   );
+  terrain.updateHdOrtho(player.position.x, player.position.z);
   player.setInputLocked(true);
 
   const hudRoot = document.getElementById('hud-root')!;
@@ -299,6 +300,7 @@ async function bootstrap(): Promise<void> {
     }
 
     player.update(dt);
+    terrain.updateHdOrtho(player.position.x, player.position.z);
     sky.update(player.position, elapsed, dt);
     roadsAndWater.update(dt);
     landmarks.update(dt, elapsed);

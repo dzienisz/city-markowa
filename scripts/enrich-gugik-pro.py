@@ -14,6 +14,7 @@ import math
 import os
 import shutil
 import struct
+import sys
 import tempfile
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -787,7 +788,11 @@ def enrich_lod2_meshes(
                                             win_floors = 1 if is_out else lv
                                             with_win = 0 if is_out else 1
                                             is_flat = b.get("rf") == "flat"
-                                            roof_idx = 4 if (is_out and idx % 6 == 0) else (idx % 4)
+                                            rc_val = b.get("rc")
+                                            if rc_val is not None:
+                                                roof_idx = max(0, min(6, int(rc_val)))
+                                            else:
+                                                roof_idx = 6 if (is_out and idx % 6 == 0) else (idx % 4)
 
                                             w_buf = buckets[(0, wall_idx, win_floors, with_win)]
                                             r_buf = buckets[(2 if is_flat else 1, 0 if is_flat else roof_idx, 0, 0)]
@@ -796,7 +801,7 @@ def enrich_lod2_meshes(
                                             conv_wall_rings = []
                                             for ring in raw_wall_rings:
                                                 ring_min_z = min(p[2] for p in ring)
-                                                near_ground = ring_min_z <= gml_base_z + 2.8
+                                                near_ground = ring_min_z <= gml_base_z + 0.9
                                                 c_pts = []
                                                 for px, pz, vz in ring:
                                                     if near_ground and vz <= ring_min_z + 0.55:
@@ -912,9 +917,31 @@ def main() -> None:
         raise RuntimeError(f"Round-trip EPSG:2180 przekroczył 0.05 m: {err_m}")
 
     boundary = data["boundary"]
-    enrich_prg_addresses(data, to_xz, boundary)
-    abs_grid, dem_info = enrich_nmt_dem(data, lat0, lon0, m_lat, m_lon, boundary)
-    enrich_lod2_meshes(data, to_xz, boundary, abs_grid, dem_info)
+    if "--lod2-only" in sys.argv:
+        e = data["elevation"]
+        dem_path = os.path.abspath("public/data/dem_markowa.bin")
+        with open(dem_path, "rb") as df:
+            raw_dem = df.read()
+        cols = e["demCols"]
+        rows = e["demRows"]
+        scale = e["demScale"]
+        q = struct.unpack(f"<{cols * rows}H", raw_dem)
+        abs_grid = [e["minElev"] + v / scale for v in q]
+        dem_info = {
+            "cols": cols,
+            "rows": rows,
+            "minX": e["minX"],
+            "maxX": e["maxX"],
+            "minZ": e["minZ"],
+            "maxZ": e["maxZ"],
+            "minElev": e["minElev"],
+        }
+        print(f"Tryb --lod2-only: wczytano istniejący DEM {cols}x{rows} z {dem_path}")
+        enrich_lod2_meshes(data, to_xz, boundary, abs_grid, dem_info)
+    else:
+        enrich_prg_addresses(data, to_xz, boundary)
+        abs_grid, dem_info = enrich_nmt_dem(data, lat0, lon0, m_lat, m_lon, boundary)
+        enrich_lod2_meshes(data, to_xz, boundary, abs_grid, dem_info)
 
     with open(data_path, "w", encoding="utf-8") as f:
         json.dump(data, f, separators=(",", ":"), ensure_ascii=False)

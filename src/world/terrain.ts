@@ -81,6 +81,21 @@ export class TerrainSystem {
   private walkablePads: WalkablePad[] = [];
   private walkableRamps: WalkableRamp[] = [];
   private terrainMat: THREE.MeshStandardMaterial | null = null;
+  private hdCanvas: HTMLCanvasElement | null = null;
+  private hdCtx: CanvasRenderingContext2D | null = null;
+  private hdTex: THREE.CanvasTexture | null = null;
+  private hdUniforms: {
+    uHdOrtho: { value: THREE.Texture | null };
+    uHdBounds: { value: THREE.Vector4 };
+    uHdReady: { value: number };
+  } = {
+    uHdOrtho: { value: null },
+    uHdBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
+    uHdReady: { value: 0 },
+  };
+  private hdTileCache = new Map<string, HTMLImageElement | 'loading' | 'err'>();
+  private currentHdAnchor = '';
+  private hdPendingAnchor = '';
 
   constructor(
     data: MarkowaData,
@@ -364,7 +379,7 @@ export class TerrainSystem {
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = Math.min(8, maxAnisotropy);
+    tex.anisotropy = Math.min(16, maxAnisotropy);
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
 
@@ -390,7 +405,7 @@ export class TerrainSystem {
     )
       .then((loaded) => {
         ctx.save();
-        ctx.filter = 'saturate(1.06) contrast(1.02)';
+        ctx.filter = 'saturate(1.04) contrast(1.03)';
         for (const t of loaded) {
           ctx.drawImage(t.img, t.dx, t.dy, half, half);
         }
@@ -537,16 +552,34 @@ export class TerrainSystem {
 
     const tex = this.buildTerrainTexture(maxAnisotropy);
     const grassMaps = loadGrassPBRMaps();
+
+    // Streaming HD 2x2 aerial tile canvas (2048px desktop, 1024px mobile -> 0.375 m/px!)
+    const hdSize = this.profile.tier === 'low' ? 1024 : 2048;
+    this.hdCanvas = document.createElement('canvas');
+    this.hdCanvas.width = hdSize;
+    this.hdCanvas.height = hdSize;
+    this.hdCtx = this.hdCanvas.getContext('2d')!;
+    this.hdTex = new THREE.CanvasTexture(this.hdCanvas);
+    this.hdTex.colorSpace = THREE.SRGBColorSpace;
+    this.hdTex.anisotropy = Math.min(16, maxAnisotropy);
+    this.hdTex.wrapS = THREE.ClampToEdgeWrapping;
+    this.hdTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.hdUniforms.uHdOrtho.value = this.hdTex;
+
     this.terrainMat = new THREE.MeshStandardMaterial({
       map: tex,
       normalMap: grassMaps.normalMap,
-      normalScale: new THREE.Vector2(1.05, 1.05),
+      normalScale: new THREE.Vector2(0.85, 0.85),
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.02,
     });
+    const hdUniforms = this.hdUniforms;
     this.terrainMat.onBeforeCompile = (shader) => {
       shader.uniforms.uDetailMap = { value: grassMaps.detailMap };
+      shader.uniforms.uHdOrtho = hdUniforms.uHdOrtho;
+      shader.uniforms.uHdBounds = hdUniforms.uHdBounds;
+      shader.uniforms.uHdReady = hdUniforms.uHdReady;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -559,11 +592,23 @@ export class TerrainSystem {
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          `#include <common>\nuniform sampler2D uDetailMap;\nvarying vec3 vTerrainWorldPos;`
+          `#include <common>
+           uniform sampler2D uDetailMap;
+           uniform sampler2D uHdOrtho;
+           uniform vec4 uHdBounds;
+           uniform float uHdReady;
+           varying vec3 vTerrainWorldPos;`
         )
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
+           vec2 hdUv = (vTerrainWorldPos.xz - uHdBounds.xy) / uHdBounds.zw;
+           float edgeDist = min(min(hdUv.x, 1.0 - hdUv.x), min(hdUv.y, 1.0 - hdUv.y));
+           float hdMask = uHdReady * smoothstep(0.0, 0.08, edgeDist) * step(0.0, edgeDist);
+           if (hdMask > 0.001) {
+             vec3 hdCol = texture2D(uHdOrtho, vec2(hdUv.x, 1.0 - hdUv.y)).rgb;
+             diffuseColor.rgb = mix(diffuseColor.rgb, hdCol, hdMask);
+           }
            float distCam = length(vTerrainWorldPos - cameraPosition);
            float detailFade = 1.0 - smoothstep(18.0, 95.0, distCam);
            vec3 detailNear = texture2D(uDetailMap, vTerrainWorldPos.xz * 0.22).rgb;
@@ -572,8 +617,8 @@ export class TerrainSystem {
            float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
            float chroma = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) - min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
            float grassMask = smoothstep(0.08, 0.26, lum) * (1.0 - smoothstep(0.55, 0.78, lum)) * smoothstep(0.015, 0.12, chroma + max(0.0, diffuseColor.g - diffuseColor.r));
-           vec3 lushGreen = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.76, 1.2, 0.72), 0.54 * grassMask);
-           diffuseColor.rgb = mix(lushGreen, lushGreen * (mixedDetail * 1.32 + vec3(0.24)), detailFade * 0.54);`
+           vec3 lushGreen = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.84, 1.12, 0.80), 0.24 * grassMask);
+           diffuseColor.rgb = mix(lushGreen, lushGreen * (mixedDetail * 1.24 + vec3(0.28)), detailFade * 0.28);`
         );
     };
 
@@ -674,6 +719,67 @@ export class TerrainSystem {
       });
       this.group.add(postInst, capInst);
     }
+  }
+
+  public updateHdOrtho(worldX: number, worldZ: number): void {
+    const cfg = this.data.hdOrtho;
+    if (!cfg || !this.hdCanvas || !this.hdCtx || !this.hdTex) return;
+
+    const c0 = Math.max(0, Math.min(cfg.cols - 2, Math.floor((worldX - cfg.minX) / cfg.tileSize - 0.5)));
+    const r0 = Math.max(0, Math.min(cfg.rows - 2, Math.floor((worldZ - cfg.minZ) / cfg.tileSize - 0.5)));
+    const key = `${c0},${r0}`;
+    if (key === this.currentHdAnchor || key === this.hdPendingAnchor) return;
+
+    this.hdPendingAnchor = key;
+    const needed: [number, number][] = [
+      [c0, r0],
+      [c0 + 1, r0],
+      [c0, r0 + 1],
+      [c0 + 1, r0 + 1],
+    ];
+
+    const loadOne = (c: number, r: number): Promise<HTMLImageElement | null> => {
+      const tk = `${c}_${r}`;
+      const cached = this.hdTileCache.get(tk);
+      if (cached instanceof HTMLImageElement) return Promise.resolve(cached);
+      if (cached === 'err') return Promise.resolve(null);
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          this.hdTileCache.set(tk, img);
+          resolve(img);
+        };
+        img.onerror = () => {
+          this.hdTileCache.set(tk, 'err');
+          resolve(null);
+        };
+        img.src = `/data/ortho_hd/hd_${tk}.webp`;
+      });
+    };
+
+    Promise.all(needed.map(([c, r]) => loadOne(c, r))).then((imgs) => {
+      if (this.hdPendingAnchor !== key || !this.hdCanvas || !this.hdCtx || !this.hdTex) return;
+      if (imgs.some((im) => im === null)) {
+        this.hdPendingAnchor = '';
+        return;
+      }
+      const half = this.hdCanvas.width * 0.5;
+      this.hdCtx.clearRect(0, 0, this.hdCanvas.width, this.hdCanvas.height);
+      this.hdCtx.drawImage(imgs[0]!, 0, 0, half, half);
+      this.hdCtx.drawImage(imgs[1]!, half, 0, half, half);
+      this.hdCtx.drawImage(imgs[2]!, 0, half, half, half);
+      this.hdCtx.drawImage(imgs[3]!, half, half, half, half);
+      this.hdTex.needsUpdate = true;
+      this.hdUniforms.uHdBounds.value.set(
+        cfg.minX + c0 * cfg.tileSize,
+        cfg.minZ + r0 * cfg.tileSize,
+        cfg.tileSize * 2,
+        cfg.tileSize * 2
+      );
+      this.hdUniforms.uHdReady.value = 1.0;
+      this.currentHdAnchor = key;
+      this.hdPendingAnchor = '';
+    });
   }
 
   public setWeatherWetness(wetness: number): void {

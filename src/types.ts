@@ -70,6 +70,7 @@ export interface BuildingData {
   rf?: RoofShape;
   lv?: number;
   lod2?: 1;
+  rc?: number;
 }
 
 export interface RoadData {
@@ -161,4 +162,11 @@ export interface MarkowaData {
   sidewalks?: { p: [number, number][]; w: number }[];
   crossings?: CrossingData[];
   fences?: FenceData[];
+  hdOrtho?: {
+    minX: number;
+    minZ: number;
+    tileSize: number;
+    cols: number;
+    rows: number;
+  };
 }
