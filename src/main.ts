@@ -5,7 +5,7 @@ import { LightController } from './engine/light';
 import { VillageSunMap } from './engine/sunMap';
 import { skyFragment, skyVertex } from './engine/shaders';
 import { TerrainEngine } from './engine/terrain';
-import { BuildingsEngine } from './engine/buildings';
+import { BuildingsEngine, CollisionGrid } from './engine/buildings';
 import { TreesEngine } from './engine/trees';
 import { RoadsAndWaterEngine } from './engine/roadsAndWater';
 import { LandmarksEngine } from './engine/landmarks';
@@ -159,14 +159,16 @@ async function boot(): Promise<void> {
   const roadsAndWater = new RoadsAndWaterEngine(data, terrain, uniforms);
   scene.add(roadsAndWater.group);
 
-  const buildings = new BuildingsEngine(data, terrain, uniforms, lod2Buf);
+  // Shared collision grid so handcrafted landmarks register before buildings/trees apply exclusions
+  const collision = new CollisionGrid();
+  const landmarks = new LandmarksEngine(data, terrain, collision, uniforms);
+  const buildings = new BuildingsEngine(data, terrain, uniforms, lod2Buf, landmarks.exclusions, collision);
   scene.add(buildings.group);
 
-  const trees = new TreesEngine(data, terrain, uniforms, isMobile, treesBuf);
+  const trees = new TreesEngine(data, terrain, uniforms, isMobile, treesBuf, landmarks.exclusions);
   scene.add(trees.shadowGroup);
   scene.add(trees.group);
 
-  const landmarks = new LandmarksEngine(data, terrain, buildings.collision, uniforms);
   scene.add(landmarks.group);
 
   // Tours & golden waypoint trail
@@ -405,6 +407,7 @@ async function boot(): Promise<void> {
     getStats: () => ({
       mode: activeMode,
       trees: trees.count,
+      exclusions: landmarks.exclusions.length,
       drawCalls: renderer.info.render.calls,
       triangles: renderer.info.render.triangles,
       geometries: renderer.info.memory.geometries,

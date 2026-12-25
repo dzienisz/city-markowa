@@ -659,9 +659,15 @@ varying vec2 vUv;
 varying float vDist;
 void main() {
   vUv = uv;
-  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vec4 localPos = vec4(position, 1.0);
+  vec3 localNorm = normal;
+  #ifdef USE_INSTANCING
+    localPos = instanceMatrix * localPos;
+    localNorm = mat3(instanceMatrix) * localNorm;
+  #endif
+  vec4 wp = modelMatrix * localPos;
   vPos = wp.xyz;
-  vNorm = normalize(mat3(modelMatrix) * normal);
+  vNorm = normalize(mat3(modelMatrix) * localNorm);
   vec4 mv = viewMatrix * wp;
   vDist = -mv.z;
   gl_Position = projectionMatrix * mv;

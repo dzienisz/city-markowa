@@ -4,6 +4,7 @@ import { MarkowaData } from '../types';
 import { EngineUniforms } from './light';
 import { shadowFragment, treeFragment, treeShadowVertex, treeVertex } from './shaders';
 import { TerrainEngine } from './terrain';
+import { isInsideExclusions, ModelExclusion } from './models/shared';
 
 interface TreeRecord {
   x: number;
@@ -104,7 +105,8 @@ export class TreesEngine {
     terrain: TerrainEngine,
     uniforms: EngineUniforms,
     isMobile: boolean,
-    lidarBuf?: ArrayBuffer | null
+    lidarBuf?: ArrayBuffer | null,
+    exclusions: ModelExclusion[] = []
   ) {
     let records = lidarBuf ? parseTreesBinary(lidarBuf) : null;
     if (!records || records.length < 500) {
@@ -117,7 +119,10 @@ export class TreesEngine {
       });
     }
 
-    // Keep trees off the Ulma Museum paved plaza and front stairs
+    // Keep trees off handcrafted model plazas, courts, and buildings
+    if (exclusions.length > 0) {
+      records = records.filter((t) => !isInsideExclusions(t.x, t.z, exclusions));
+    }
     const museum = data.landmarks.find((l) => l.id === 'muzeum-ulmow');
     if (museum) {
       records = records.filter((t) => {

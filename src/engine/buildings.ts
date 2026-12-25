@@ -3,6 +3,7 @@ import { BuildingData, MarkowaData, RoofShape } from '../types';
 import { EngineUniforms } from './light';
 import { buildingFragment, buildingVertex } from './shaders';
 import { TerrainEngine } from './terrain';
+import { isInsideExclusions, ModelExclusion } from './models/shared';
 
 export interface CollisionBox {
   minX: number;
@@ -233,15 +234,18 @@ function appendProceduralBuilding(
 
 export class BuildingsEngine {
   public readonly group = new THREE.Group();
-  public readonly collision = new CollisionGrid();
+  public readonly collision: CollisionGrid;
   public readonly mesh: THREE.Mesh;
 
   constructor(
     data: MarkowaData,
     terrain: TerrainEngine,
     uniforms: EngineUniforms,
-    lod2Buffer?: ArrayBuffer | null
+    lod2Buffer?: ArrayBuffer | null,
+    exclusions: ModelExclusion[] = [],
+    sharedCollision?: CollisionGrid
   ) {
+    this.collision = sharedCollision ?? new CollisionGrid();
     const out: GeomBuilder = { pos: [], wall: [], meta: [] };
     let hasLod2 = false;
 
@@ -274,8 +278,11 @@ export class BuildingsEngine {
             const x0 = floats[v * 5], y0 = floats[v * 5 + 1], z0 = floats[v * 5 + 2], u0 = floats[v * 5 + 3], v0 = floats[v * 5 + 4];
             const x1 = floats[(v + 1) * 5], y1 = floats[(v + 1) * 5 + 1], z1 = floats[(v + 1) * 5 + 2], u1 = floats[(v + 1) * 5 + 3], v1 = floats[(v + 1) * 5 + 4];
             const x2 = floats[(v + 2) * 5], y2 = floats[(v + 2) * 5 + 1], z2 = floats[(v + 2) * 5 + 2], u2 = floats[(v + 2) * 5 + 3], v2 = floats[(v + 2) * 5 + 4];
-            const hx = Math.floor(((x0 + x1 + x2) * 0.3333) / 10.5);
-            const hz = Math.floor(((z0 + z1 + z2) * 0.3333) / 10.5);
+            const cx = (x0 + x1 + x2) * 0.3333;
+            const cz = (z0 + z1 + z2) * 0.3333;
+            if (exclusions.length > 0 && isInsideExclusions(cx, cz, exclusions)) continue;
+            const hx = Math.floor(cx / 10.5);
+            const hz = Math.floor(cz / 10.5);
             const seed = Math.abs(Math.sin(hx * 12.9898 + hz * 78.233) * 43758.5453) % 1;
             pushTri(
               out,
@@ -291,6 +298,15 @@ export class BuildingsEngine {
 
     data.buildings.forEach((b, idx) => {
       if (b.p.length < 3) return;
+      let bcx = 0;
+      let bcz = 0;
+      for (const [vx, vz] of b.p) {
+        bcx += vx;
+        bcz += vz;
+      }
+      bcx /= b.p.length;
+      bcz /= b.p.length;
+      if (exclusions.length > 0 && isInsideExclusions(bcx, bcz, exclusions)) return;
       this.collision.addPolygon(b.p);
       if (hasLod2 && b.lod2 === 1) return;
       let minY = Infinity;
